@@ -481,6 +481,7 @@ func run() error {
 		// The keys that have no earcon of their own answer with a short tone:
 		// the mute key falls, the unmute key rises, the volume keys click.
 		touch.OnSound = func(e audio.Earcon) { a.PlayEarcon(ctx, e) }
+		touch.Busy = a.Busy
 		touch.OnMicMute = func(muted bool) {
 			a.SetMicMuted(muted)
 			surf.SetMicMuted(muted)

@@ -123,6 +123,10 @@ type Panel struct {
 	// own: the microphone key and the volume keys. The centre key already has
 	// an earcon when the assistant starts listening.
 	OnSound func(audio.Earcon)
+	// Busy reports that the assistant is talking (or listening): then the
+	// volume keys change the level silently, because a click covers the reply
+	// the user is trying to hear.
+	Busy func() bool
 	// OnKey, if set, is called for every press and release with the key
 	// name (see [Config.KeyName]), before the key's own action.
 	OnKey  func(name string, code uint16, pressed bool)
@@ -260,7 +264,9 @@ func (p *Panel) adjustVolume(ctx context.Context, delta int, feedback bool) {
 		level := max(0, min(100, st.Level+delta))
 		if err = v.Set(ctx, level); err == nil {
 			p.Display.Overlay(strconv.Itoa(level), 1500*time.Millisecond)
-			if feedback {
+			// While the assistant speaks the click would land on top of her
+			// voice: the level changes, the sound stays out of the way.
+			if feedback && (p.Busy == nil || !p.Busy()) {
 				p.sound(audio.EarconVolume)
 			}
 			return

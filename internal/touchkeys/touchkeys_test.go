@@ -79,6 +79,72 @@ func event(code uint16, value int32) []byte {
 	return b
 }
 
+// TestVolumeSilentWhileBusy covers the case the owner asked for: while the
+// assistant is answering, the volume keys change the level but stay silent,
+// because a click on top of her voice makes the answer hard to hear.
+func TestVolumeSilentWhileBusy(t *testing.T) {
+	fifo := filepath.Join(t.TempDir(), "event0")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Skip("mkfifo:", err)
+	}
+	vol := &fakeVolume{level: 50}
+	var (
+		mu     sync.Mutex
+		sounds []audio.Earcon
+	)
+	var busy atomic.Bool
+	busy.Store(true)
+	cfg := DefaultConfig()
+	cfg.Device = fifo
+	p := &Panel{
+		Config:     cfg,
+		Dispatcher: &controller.Dispatcher{Volume: vol, Bluetooth: &fakeBT{paired: make(chan struct{})}},
+		Display:    &overlays{},
+		OnSound: func(e audio.Earcon) {
+			mu.Lock()
+			sounds = append(sounds, e)
+			mu.Unlock()
+		},
+		Busy: busy.Load,
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go p.Run(ctx, nil, make(chan wakeword.Detection, 4))
+
+	w, err := os.OpenFile(fifo, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	send := func(code uint16, v int32) { w.Write(event(code, v)) }
+
+	send(KeyVolumeUp, 1)
+	send(KeyVolumeUp, 0)
+	time.Sleep(100 * time.Millisecond)
+	if lvl, _ := vol.Get(ctx); lvl.Level != 55 {
+		t.Errorf("level while busy = %d, want 55", lvl.Level)
+	}
+	mu.Lock()
+	if len(sounds) != 0 {
+		t.Errorf("sounds while busy = %v, want none", sounds)
+	}
+	mu.Unlock()
+
+	busy.Store(false)
+	send(KeyVolumeUp, 1)
+	send(KeyVolumeUp, 0)
+	time.Sleep(100 * time.Millisecond)
+	if lvl, _ := vol.Get(ctx); lvl.Level != 60 {
+		t.Errorf("level when idle = %d, want 60", lvl.Level)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if want := []audio.Earcon{audio.EarconVolume}; !slices.Equal(sounds, want) {
+		t.Errorf("sounds when idle = %v, want %v", sounds, want)
+	}
+}
+
 func TestPanel(t *testing.T) {
 	fifo := filepath.Join(t.TempDir(), "event0")
 	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
