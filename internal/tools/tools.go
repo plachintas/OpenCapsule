@@ -176,9 +176,11 @@ var registry = []Tool{
 	{
 		Action: models.ActionConversationEnd,
 		Description: "Ends the conversation and stops listening. Call it when the user says goodbye, " +
-			"asks you to stop, be quiet or go away, or is rude and clearly done talking " +
-			"(\"пока\", \"всё, хватит\", \"стоп\", \"отстань\", \"замолчи\", \"иди нахуй\"). " +
-			"After calling it reply with at most a couple of words, e.g. \"Пока!\", or nothing at all.",
+			"asks you to stop, be quiet or go away, or is clearly done talking " +
+			"(\"пока\", \"отбой\", \"стоп\", \"хватит\", \"ок\" as a final word, \"всё\", " +
+			"\"отстань\", \"замолчи\", \"иди нахуй\"). " +
+			"Say nothing after calling it: no farewell, no confirmation — the speaker goes quiet " +
+			"by itself.",
 	},
 	{
 		Action:      models.ActionBluetoothDevices,

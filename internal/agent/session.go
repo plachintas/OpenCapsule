@@ -492,9 +492,11 @@ func (s *session) onMessage(ctx context.Context, m *models.Message) {
 	case models.TypeCommand:
 		cmd := m.Command
 		if cmd.Action == models.ActionConversationEnd {
-			// Let the goodbye play, then go idle instead of listening on.
+			// The user said goodbye: stop at once. Nothing to hear — a model
+			// that says "Пока!" anyway gets cut — and nothing to listen for.
 			s.a.log.Info("conversation ended by the user", "turn", s.turnID)
 			s.ending = true
+			s.goIdle(ctx)
 			s.send(ctx, &models.Message{Type: models.TypeCommandResult, TurnID: m.TurnID, CommandResult: cmd.Success(nil)})
 			return
 		}
