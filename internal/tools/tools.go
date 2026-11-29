@@ -179,8 +179,8 @@ var registry = []Tool{
 			"asks you to stop, be quiet or go away, or is clearly done talking " +
 			"(\"пока\", \"отбой\", \"стоп\", \"хватит\", \"ок\" as a final word, \"всё\", " +
 			"\"отстань\", \"замолчи\", \"иди нахуй\"). " +
-			"Say nothing after calling it: no farewell, no confirmation — the speaker goes quiet " +
-			"by itself.",
+			"After calling it say at most a word or two, e.g. \"Пока!\", and stop: no " +
+			"questions, no offers, nothing else. The speaker will not listen after that.",
 	},
 	{
 		Action:      models.ActionBluetoothDevices,

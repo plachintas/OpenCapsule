@@ -309,9 +309,8 @@ func fakeTurnServer(t *testing.T, ctx context.Context, caps chan<- []models.Acti
 	}))
 }
 
-// TestAgentConversationEnd checks that after "пока" the agent goes quiet at
-// once: the audio the model still tries to send is dropped, and there is no
-// follow-up listening.
+// TestAgentConversationEnd checks that after "пока" a short reply plays and
+// the agent then goes idle instead of listening for a follow-up.
 func TestAgentConversationEnd(t *testing.T) {
 	log := slog.New(slog.NewTextHandler(newTestWriter(t), &slog.HandlerOptions{Level: slog.LevelDebug}))
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -347,18 +346,18 @@ func TestAgentConversationEnd(t *testing.T) {
 	time.Sleep(20 * time.Millisecond)
 	mic.speechFrames.Store(25)
 
-	// The server sends a chunk of audio after the command, as a model that
-	// answers "Пока!" anyway would: none of it may reach the speaker.
-	time.Sleep(400 * time.Millisecond)
-	player.mu.Lock()
-	played := player.played
-	player.mu.Unlock()
-	if played != 0 {
-		t.Errorf("played %d bytes after the goodbye, want silence", played)
+	// The server sends a short farewell after the command: it must be heard
+	// once, and then the agent must not start listening again.
+	select {
+	case <-player.done:
+	case <-ctx.Done():
+		t.Fatal("the short goodbye was not played")
 	}
-	want := []indicator.State{indicator.Idle, indicator.Listening, indicator.Thinking, indicator.Idle}
+	time.Sleep(100 * time.Millisecond)
+	want := []indicator.State{indicator.Idle, indicator.Listening, indicator.Thinking,
+		indicator.Speaking, indicator.Idle}
 	if got := ind.get(); !slices.Equal(got, want) {
-		t.Errorf("indicator states = %v, want %v (silent end, no follow-up)", got, want)
+		t.Errorf("indicator states = %v, want %v (reply, then no follow-up)", got, want)
 	}
 }
 
