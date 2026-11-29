@@ -243,6 +243,37 @@ func abs(x int) int {
 	return x
 }
 
+// clockBlink is how long the colon dots stay on and off in the idle clock:
+// one blink a second, the way a wall clock does it.
+const clockBlink = 500 * time.Millisecond
+
+// showClock draws the idle clock and waits for the next blink. It reports
+// false when the clock must not be shown: the assistant is busy, the room is
+// dark, the microphone is muted, or a manual override is in charge.
+func (f *Face) showClock() bool {
+	if f.state != indicator.Idle || f.dark || f.muted || f.ov != nil {
+		return false
+	}
+	// A forced sleep still shows the sleeping face; a forced wake is just the
+	// clock in a dark room.
+	if f.manual != nil && f.manual.mode != "wake" {
+		return false
+	}
+	now := f.now()
+	if err := f.r.Text(now.Format("1504")); err != nil {
+		f.log.Warn("face: render clock", "err", err)
+	}
+	if c, ok := f.r.(interface{ Colon(bool) }); ok {
+		c.Colon(now.UnixNano()/int64(clockBlink)%2 == 0)
+	}
+	f.asleep.Store(false)
+	// Wake at the next blink edge, so the rhythm does not drift.
+	if m, hit := f.wait(clockBlink - time.Duration(now.UnixNano()%int64(clockBlink))); hit {
+		f.apply(m)
+	}
+	return true
+}
+
 // sequence returns the frames for the current state and whether they loop.
 func (f *Face) sequence() ([]Frame, bool) {
 	switch f.state {
@@ -407,6 +438,11 @@ func (f *Face) loop() {
 			continue
 		}
 		if f.showManual() {
+			continue
+		}
+		// Idle shows the clock: the eyes are for a conversation, a clock is
+		// what a speaker in the corner should show the rest of the time.
+		if f.showClock() {
 			continue
 		}
 		seq, repeat := f.sequence()

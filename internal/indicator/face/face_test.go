@@ -15,6 +15,7 @@ package face
 
 import (
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync"
@@ -46,6 +47,12 @@ func (p *fakePanel) Text(s string) error {
 
 func (p *fakePanel) Off() {}
 
+func (p *fakePanel) Colon(on bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.log = append(p.log, fmt.Sprintf("colon:%v", on))
+}
+
 func (p *fakePanel) last() string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -56,6 +63,50 @@ func (p *fakePanel) all() []string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return slices.Clone(p.log)
+}
+
+// TestIdleClock covers the idle mode the owner asked for: the panel shows the
+// time, the colon dots blink once a second, and the clock steps aside as soon
+// as the assistant is in a conversation.
+func TestIdleClock(t *testing.T) {
+	p := &fakePanel{}
+	at := time.Date(2026, 11, 29, 10, 42, 0, 0, time.UTC) // even second
+	f := &Face{r: p, log: slog.New(slog.DiscardHandler), ch: make(chan msg, 8),
+		state: indicator.Idle, now: func() time.Time { return at }}
+
+	if !f.showClock() {
+		t.Fatal("idle without overrides must show the clock")
+	}
+	if got, want := p.all()[0], "text:1042"; got != want {
+		t.Errorf("clock text = %q, want %q", got, want)
+	}
+	if got, want := p.last(), "colon:true"; got != want {
+		t.Errorf("colon on an even second = %q, want %q", got, want)
+	}
+
+	// Half a second later the dots go out — that is the blink: on, off,
+	// on, off, one full cycle a second.
+	at = at.Add(clockBlink)
+	f.now = func() time.Time { return at }
+	f.showClock()
+	if got, want := p.last(), "colon:false"; got != want {
+		t.Errorf("colon on an odd second = %q, want %q", got, want)
+	}
+
+	// Eyes belong to a conversation, not to the clock.
+	for _, st := range []indicator.State{indicator.Listening, indicator.Thinking, indicator.Speaking} {
+		f.state = st
+		if f.showClock() {
+			t.Errorf("state %v must not show the clock", st)
+		}
+	}
+
+	// A manual override (text, off) owns the panel.
+	f.state = indicator.Idle
+	f.manual = &override{mode: "text", text: "HI", until: at.Add(time.Hour)}
+	if f.showClock() {
+		t.Error("a text override must keep the clock away")
+	}
 }
 
 func TestWideEyes(t *testing.T) {
@@ -72,8 +123,8 @@ func TestStatesAndOverlay(t *testing.T) {
 	wait := func() { time.Sleep(40 * time.Millisecond) }
 
 	wait()
-	if got, want := p.last(), "63000063/true"; got != want { // neutral, idle
-		t.Errorf("idle: %s, want %s", got, want)
+	if !showsClock(p) { // idle is a clock now
+		t.Errorf("idle: %v, want the clock", p.all())
 	}
 	f.Show(indicator.Listening)
 	wait()
@@ -95,8 +146,8 @@ func TestStatesAndOverlay(t *testing.T) {
 		t.Errorf("error: %s, want %s", got, want)
 	}
 	time.Sleep(120 * time.Millisecond)
-	if got, want := p.last(), "63000063/true"; got != want {
-		t.Errorf("error should revert to idle: %s, want %s\n%s", got, want, strings.Join(p.all(), " "))
+	if !showsClock(p) {
+		t.Errorf("error should revert to the idle clock, got %s", strings.Join(p.all(), " "))
 	}
 }
 
@@ -111,6 +162,13 @@ func (p *dimPanel) SetBrightness(pct int) error {
 	defer p.mu.Unlock()
 	p.pct = append(p.pct, pct)
 	return nil
+}
+
+// showsClock reports whether the panel drew the idle clock for the current
+// minute. Idle is a clock now, not a face, so the old neutral-face assertions
+// read this instead.
+func showsClock(p interface{ all() []string }) bool {
+	return slices.Contains(p.all(), "text:"+time.Now().Format("1504"))
 }
 
 func TestAmbient(t *testing.T) {
@@ -131,8 +189,8 @@ func TestAmbient(t *testing.T) {
 	f.SetAmbient(0.2) // same mode, no restart, same brightness bucket
 	f.SetAmbient(200)
 	time.Sleep(50 * time.Millisecond)
-	if got, want := p.last(), "63000063/true"; got != want {
-		t.Errorf("light: %s, want %s", got, want)
+	if !showsClock(&p.fakePanel) {
+		t.Errorf("light: %v, want the idle clock", p.all())
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -173,8 +231,8 @@ func TestOverride(t *testing.T) {
 		t.Errorf("back to the override: %s, want text:HI", got)
 	}
 	time.Sleep(time.Second)
-	if got, want := p.last(), "63000063/true"; got != want {
-		t.Errorf("after expiry: %s, want the idle face %s\n%s", got, want, strings.Join(p.all(), " "))
+	if !showsClock(p) {
+		t.Errorf("after expiry: want the idle clock, got %s", strings.Join(p.all(), " "))
 	}
 	p.mu.Lock()
 	if want := []int{79, 30, 79}; !slices.Equal(p.pct, want) {
@@ -201,8 +259,8 @@ func TestOverride(t *testing.T) {
 
 	f.Override(models.DisplayRequest{Mode: "clock"})
 	wait()
-	if got, want := p.last(), "text:"+time.Now().Format("1504"); got != want {
-		t.Errorf("clock: %s, want %s", got, want)
+	if !showsClock(p) {
+		t.Errorf("clock override: want %s, got %s", "text:"+time.Now().Format("1504"), strings.Join(p.all(), " "))
 	}
 	f.Override(models.DisplayRequest{Mode: "off"})
 	wait()
