@@ -143,8 +143,9 @@ type Agent struct {
 	alarm  *alarmClock
 	mutes  chan bool
 
-	catMu  sync.Mutex   // syncs of the catalog plugins
-	catGen atomic.Int64 // the newest list of catalog plugins
+	catMu   sync.Mutex   // syncs of the catalog plugins
+	catGen  atomic.Int64 // the newest list of catalog plugins
+	dropped atomic.Int64 // microphone frames lost because a session was busy
 }
 
 // Busy reports whether the assistant is using the speaker (listening,
@@ -259,6 +260,10 @@ func (a *Agent) fanout(ctx context.Context, mic <-chan []byte, wake chan<- []byt
 			select {
 			case a.frames <- f:
 			default:
+				// A full queue means the turn is not consuming audio as fast
+				// as the microphone produces it: such a gap sounds like the
+				// reply skipping ahead. Counted, reported at the end of a turn.
+				a.dropped.Add(1)
 			}
 		}
 	}

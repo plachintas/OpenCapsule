@@ -616,6 +616,9 @@ func (s *session) onDrained(ctx context.Context, st audio.Stream) {
 }
 
 func (s *session) afterReply(ctx context.Context) {
+	if n := s.a.dropped.Swap(0); n > 0 {
+		s.a.log.Warn("reply audio frames dropped", "frames", n, "turn", s.turnID)
+	}
 	switch {
 	case s.announce && s.askListen && !s.failed:
 		s.listenForAnswer(ctx, s.turnID)
