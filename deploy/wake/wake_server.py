@@ -67,6 +67,10 @@ SHADOW_MODEL = os.environ.get("SHADOW_MODEL", str(pathlib.Path.home() / "models/
 # When Vosk free-decodes a candidate and does not confirm it, the shadow model
 # gets the last word: measured on live speech, it kept saying 1.00 on genuine
 # «Маруся» that the free decode heard as «дуся». Zero disables the rescue.
+# Варианты, которые Vosk слышит вместо полного слова, когда срезано начало.
+# Держим рядом с порогами: список — часть настройки распознавания, а не кода.
+VOSK_VARIANTS = {"маруся": ("руся", "русь", "руси")}
+
 SHADOW_ACCEPT = float(os.environ.get("SHADOW_ACCEPT", "0") or 0)
 SHADOW_WORD = os.environ.get("SHADOW_WORD", "маруся")
 # A keyword must stay in Vosk's partial result this long before it counts.
@@ -229,8 +233,18 @@ class VoskSpotter:
 
         self.keywords = keywords
         self.norm = [normalize(k) for k in keywords]
+        # Короткие варианты произношения: когда начало слова срезано, Vosk
+        # слышит «руся»/«русь»/«руси» вместо «маруся». В грамматике они есть,
+        # но подтверждение всё равно требует свободного распознавания, а
+        # наружу уходит каноническое слово — по нему модель и сверяется.
+        self.alias = {}
+        for k in keywords:
+            for v in VOSK_VARIANTS.get(k, ()):
+                self.alias.setdefault(v, k)
+        self.words = list(keywords) + list(self.alias)
+        self.alias_norm = {k: [normalize(v) for v in VOSK_VARIANTS.get(k, ())] for k in keywords}
         self.rate = rate
-        rec = KaldiRecognizer(vosk_model(), rate, json.dumps(keywords + ["[unk]"], ensure_ascii=False))
+        rec = KaldiRecognizer(vosk_model(), rate, json.dumps(self.words + ["[unk]"], ensure_ascii=False))
         rec.SetWords(True)
         self.rec = rec
         self.since = None
@@ -255,7 +269,10 @@ class VoskSpotter:
 
     def _hit(self, text):
         padded = f" {text} "
-        return next((k for k in self.keywords if f" {k} " in padded), None)
+        for w in self.words:
+            if f" {w} " in padded:
+                return self.alias.get(w, w)
+        return None
 
     def _shadow(self, text, kw, delay=0.0, emit=None, at=None):
         """Hands the utterance to the shadow model, off the audio path.
@@ -385,18 +402,20 @@ class VoskSpotter:
                 for t in normalize(w["word"]):
                     tokens.append(t)
                     confs.append(w.get("conf", 0.0))
-            toks = self.norm[self.keywords.index(kw)]
-            n = len(toks)
+            forms = [self.norm[self.keywords.index(kw)]] + self.alias_norm.get(kw, [])
             best = 0.0
             near = 0.0
-            for size in (n - 1, n, n + 1):
-                if size < 1:
-                    continue
-                for i in range(len(tokens) - size + 1):
-                    window = tokens[i:i + size]
-                    if window == toks:
-                        best = max(best, min(confs[i:i + size]))
-                    near = max(near, difflib.SequenceMatcher(None, "".join(toks), "".join(window)).ratio())
+            for toks in forms:
+                n = len(toks)
+                for size in (n - 1, n, n + 1):
+                    if size < 1:
+                        continue
+                    for i in range(len(tokens) - size + 1):
+                        window = tokens[i:i + size]
+                        if window == toks:
+                            best = max(best, min(confs[i:i + size]))
+                        near = max(near, difflib.SequenceMatcher(
+                            None, "".join(toks), "".join(window)).ratio())
             log.debug("verified %r as %r (%.2f)", kw, " ".join(tokens), best)
             if best >= VOSK_MIN_CONF:
                 # The grammar keeps forcing the rest of the phrase into the
