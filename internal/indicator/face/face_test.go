@@ -16,6 +16,7 @@ package face
 import (
 	"fmt"
 	"log/slog"
+	"math/rand"
 	"slices"
 	"strings"
 	"sync"
@@ -109,6 +110,50 @@ func TestIdleClock(t *testing.T) {
 	}
 }
 
+// TestHoldAfterEvent covers the owner's rule: a change — the microphone key,
+// the room light — shows its face for a couple of seconds, then the clock
+// comes back. Neither darkness nor a muted microphone hides the clock for good.
+func TestHoldAfterEvent(t *testing.T) {
+	at := time.Date(2026, 11, 29, 10, 42, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name  string
+		apply func(f *Face)
+		want  string
+	}{
+		{"muted", func(f *Face) { v := true; f.apply(msg{muted: &v}) }, "40000040/true"},
+		{"dark", func(f *Face) { v := 0.0; f.apply(msg{lux: &v}) }, "40000040/true"},
+		{"unmuted", func(f *Face) { f.muted = true; v := false; f.apply(msg{muted: &v}) }, "63000063/true"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &fakePanel{}
+			f := &Face{r: p, log: slog.New(slog.DiscardHandler), ch: make(chan msg, 8),
+				rnd: rand.New(rand.NewSource(1)), state: indicator.Idle,
+				now: func() time.Time { return at }}
+			tc.apply(f)
+			if f.hold == nil {
+				t.Fatal("the change was not acknowledged with a face")
+			}
+			f.holdUntil = at.Add(50 * time.Millisecond)
+			if !f.showHold() {
+				t.Fatal("the face was not drawn")
+			}
+			if got := p.last(); got != tc.want {
+				t.Errorf("hold frame = %q, want %q", got, tc.want)
+			}
+			at = at.Add(time.Second)
+			if f.showHold() {
+				t.Error("the face stayed instead of giving way to the clock")
+			}
+			if !f.showClock() {
+				t.Error("the clock did not come back")
+			}
+			if want := "text:" + at.Format("1504"); !slices.Contains(p.all(), want) {
+				t.Errorf("panel did not return to the clock: %v", p.all())
+			}
+		})
+	}
+}
+
 func TestWideEyes(t *testing.T) {
 	f := neutral(0)
 	if f.Digits[1] != 0 || f.Digits[2] != 0 || f.Digits[0] == 0 || f.Digits[3] == 0 || !f.Nose {
@@ -183,8 +228,10 @@ func TestAmbient(t *testing.T) {
 	defer f.Close()
 	f.SetAmbient(0)
 	time.Sleep(50 * time.Millisecond)
-	if got, want := p.last(), "40000040/true"; got != want { // "- . -"
-		t.Errorf("dark: %s, want %s", got, want)
+	// The sleeping face is an acknowledgement of the light going out; the
+	// clock then keeps running (dimmed, the brightness follows the sensor).
+	if !slices.Contains(p.all(), "40000040/true") {
+		t.Errorf("dark: no sleeping face in %v", p.all())
 	}
 	f.SetAmbient(0.2) // same mode, no restart, same brightness bucket
 	f.SetAmbient(200)
@@ -248,13 +295,13 @@ func TestOverride(t *testing.T) {
 	f.SetAmbient(0)
 	f.Override(models.DisplayRequest{Mode: "wake"})
 	wait()
-	if got, want := p.last(), "63000063/true"; got != want || f.Asleep() {
-		t.Errorf("forced awake in the dark: %s asleep=%v, want %s", got, f.Asleep(), want)
+	if f.Asleep() || !showsClock(p) {
+		t.Errorf("forced awake in the dark: asleep=%v log=%v, want the clock", f.Asleep(), p.all())
 	}
 	f.ResetOverride()
 	wait()
-	if got, want := p.last(), "40000040/true"; got != want {
-		t.Errorf("reset in the dark: %s, want sleeping %s", got, want)
+	if !showsClock(p) {
+		t.Errorf("reset in the dark: log=%v, want the clock", p.all())
 	}
 
 	f.Override(models.DisplayRequest{Mode: "clock"})

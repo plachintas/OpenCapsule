@@ -51,7 +51,12 @@ func BrightnessFor(lux float64) int {
 }
 
 // errorHold is how long the sad face stays after an error.
-const errorHold = 3 * time.Second
+const errorHold = 2 * time.Second
+
+// faceHold is how long a face is shown when something changed — the microphone
+// key, the room light — before the clock takes the panel back. These are
+// events, not modes: the ring already shows the mute state for good.
+const faceHold = 2 * time.Second
 
 type msg struct {
 	state   *indicator.State
@@ -89,6 +94,8 @@ type Face struct {
 	lux        float64
 	luxSeen    bool
 	asleep     atomic.Bool
+	hold       []Frame // face of a just-changed state, see holdFace
+	holdUntil  time.Time
 
 	now       func() time.Time
 	errorHold time.Duration
@@ -165,9 +172,16 @@ func (f *Face) apply(m msg) {
 	case m.state != nil:
 		f.state = *m.state
 	case m.muted != nil:
-		f.muted = *m.muted
+		if f.muted != *m.muted {
+			f.muted = *m.muted
+			f.holdFace()
+		}
 	case m.lux != nil:
+		wasDark := f.dark
 		f.ambient(*m.lux)
+		if f.dark != wasDark {
+			f.holdFace()
+		}
 	case m.overlay:
 		f.ov = &m
 	}
@@ -177,6 +191,7 @@ func (f *Face) apply(m msg) {
 func (f *Face) setManual(o *override) {
 	had := f.manual != nil && f.manual.brightness > 0
 	f.manual = o
+	f.hold = nil
 	d, ok := f.r.(Dimmer)
 	switch {
 	case !ok:
@@ -247,11 +262,46 @@ func abs(x int) int {
 // one blink a second, the way a wall clock does it.
 const clockBlink = 500 * time.Millisecond
 
+// holdFace records the face of the current state for a moment, so a change
+// (microphone key, room light) is acknowledged and the clock comes back.
+func (f *Face) holdFace() {
+	frames, _ := f.sequence()
+	if len(frames) == 0 {
+		return
+	}
+	f.hold = frames[:1]
+	f.holdUntil = f.now().Add(faceHold)
+}
+
+// showHold draws the face of a just-changed state and waits it out. It reports
+// false once the moment has passed, so the clock can take the panel back.
+func (f *Face) showHold() bool {
+	// A conversation or a manual mode takes the panel at once: a pending face
+	// from a change a second ago is stale.
+	if f.hold == nil || f.state != indicator.Idle || f.manual != nil {
+		f.hold = nil
+		return false
+	}
+	now := f.now()
+	if !now.Before(f.holdUntil) {
+		f.hold = nil
+		return false
+	}
+	if err := f.r.Show(f.hold[0].Digits, f.hold[0].Nose); err != nil {
+		f.log.Warn("face: render hold", "err", err)
+	}
+	if m, hit := f.wait(f.holdUntil.Sub(now)); hit {
+		f.apply(m)
+	}
+	return true
+}
+
 // showClock draws the idle clock and waits for the next blink. It reports
-// false when the clock must not be shown: the assistant is busy, the room is
-// dark, the microphone is muted, or a manual override is in charge.
+// false when the clock must not be shown: the assistant is busy or a manual
+// override is in charge. Darkness and a muted microphone do not hide the
+// clock — they get a face for a couple of seconds and then it comes back.
 func (f *Face) showClock() bool {
-	if f.state != indicator.Idle || f.dark || f.muted || f.ov != nil {
+	if f.state != indicator.Idle || f.ov != nil {
 		return false
 	}
 	// A forced sleep still shows the sleeping face; a forced wake is just the
@@ -358,6 +408,9 @@ func (f *Face) wait(d time.Duration) (msg, bool) {
 			wasDark := f.dark
 			f.ambient(*m.lux)
 			if f.dark != wasDark {
+				// Falling asleep or waking up is acknowledged by a face for a
+				// moment; the clock then keeps running (dimmed in the dark).
+				f.holdFace()
 				return msg{}, true
 			}
 			continue
@@ -438,6 +491,10 @@ func (f *Face) loop() {
 			continue
 		}
 		if f.showManual() {
+			continue
+		}
+		// A change is shown for a couple of seconds, then the clock returns.
+		if f.showHold() {
 			continue
 		}
 		// Idle shows the clock: the eyes are for a conversation, a clock is
