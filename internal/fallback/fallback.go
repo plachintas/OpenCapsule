@@ -202,18 +202,21 @@ type Command struct {
 	Delta  int    // volume change, percent
 }
 
-// musicActions maps a word to the player action it asks for. Order matters:
-// "продолжай" must win over "играй" only when both appear, so longer keys are
-// checked first by parseMusic using the original token list.
+// musicActions maps the stem of a word to the player action it asks for.
+//
+// Stems, not whole words: the recogniser happily returns "следующее",
+// "следующая" or "остановил", and a closed list of forms misses exactly the
+// short commands the fallback exists for. Order decides the winner when a
+// phrase carries two: "предыдущий" wins over "верни".
 var musicActions = []struct {
 	action string
-	words  []string
+	stems  []string
 }{
-	{"previous", []string{"предыдущий", "предыдущую", "предыдущая", "назад", "верни", "вернись"}},
-	{"next", []string{"следующий", "следующую", "следующая", "дальше", "переключи"}},
-	{"resume", []string{"продолжи", "продолжай", "продолжить", "играй", "возобнови"}},
-	{"pause", []string{"пауза", "паузу", "приостанови", "замри"}},
-	{"stop", []string{"стоп", "останови", "остановись", "хватит", "замолчи"}},
+	{"previous", []string{"предыдущ", "назад", "верни"}},
+	{"next", []string{"следующ", "дальше"}},
+	{"resume", []string{"продолж", "играй", "возобнов"}},
+	{"pause", []string{"пауз", "приостанов", "замри"}},
+	{"stop", []string{"стоп", "останов", "хватит", "замолч"}},
 }
 
 // targets are words that make a phrase a home command. The home plugin does
@@ -313,8 +316,8 @@ func Parse(text string) Command {
 func parseMusic(words []string) (string, bool) {
 	for _, m := range musicActions {
 		for _, w := range words {
-			for _, want := range m.words {
-				if w == want {
+			for _, stem := range m.stems {
+				if strings.HasPrefix(w, stem) {
 					return m.action, true
 				}
 			}
