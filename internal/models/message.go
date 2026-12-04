@@ -77,6 +77,10 @@ const (
 	// while it is disconnected. Sent on connect and on every change, only to
 	// devices announcing [FeatureAlarms].
 	TypeAlarms MessageType = "alarms"
+	// TypeButton reports a key gesture of the speaker that only the server can
+	// act on: the media queue belongs to a plugin, so "next track" and
+	// "play/pause" are routed through it instead of being guessed locally.
+	TypeButton MessageType = "button"
 )
 
 // TypePlugin carries data between the two halves of a plugin that runs
@@ -134,6 +138,7 @@ type Message struct {
 	Log           *Log           `json:"log,omitempty"`
 	WakeStream    *WakeStream    `json:"wake_stream,omitempty"`
 	Wake          *Wake          `json:"wake,omitempty"`
+	Button        *Button        `json:"button,omitempty"`
 	Announce      *Announce      `json:"announce,omitempty"`
 	Alarms        *Alarms        `json:"alarms,omitempty"`
 	Plugin        *PluginMessage `json:"plugin,omitempty"`
@@ -227,6 +232,13 @@ type WakeStream struct {
 // Wake is the payload of [TypeWake].
 type Wake struct {
 	Keyword string `json:"keyword,omitempty"`
+}
+
+// Button is the payload of [TypeButton]: a key gesture that the server routes
+// to a plugin because the queue it controls lives there.
+type Button struct {
+	// Action is "media_toggle", "media_next" or "media_previous".
+	Action string `json:"action"`
 }
 
 // Hello identifies the device and its capabilities.
@@ -328,6 +340,8 @@ func (m *Message) Validate() error {
 		ok = m.WakeStream != nil
 	case TypeWake:
 		ok = m.Wake != nil
+	case TypeButton:
+		ok = m.Button != nil && m.Button.Action != ""
 	case TypeAnnounce:
 		ok = m.Announce != nil
 	case TypeAlarms:

@@ -33,7 +33,6 @@ import (
 	"github.com/yawaflua/marusya-gemini/internal/audio"
 	"github.com/yawaflua/marusya-gemini/internal/controller"
 	"github.com/yawaflua/marusya-gemini/internal/evdev"
-	"github.com/yawaflua/marusya-gemini/internal/models"
 	"github.com/yawaflua/marusya-gemini/internal/wakeword"
 )
 
@@ -59,8 +58,12 @@ type Config struct {
 
 	// VolumeStep is the change per press, per cent.
 	VolumeStep int
-	// LongPress is how long the centre key must be held for pairing.
+	// LongPress is how long the centre key must be held to start listening.
 	LongPress time.Duration
+	// PairHold is how long the microphone key must be held for Bluetooth
+	// pairing. The centre key used to own this gesture, but a tap has to stay
+	// snappy for play/pause.
+	PairHold time.Duration
 	// RepeatDelay and RepeatInterval control volume auto-repeat.
 	RepeatDelay, RepeatInterval time.Duration
 	// PairTimeout is passed to [controller.Bluetooth.Pair].
@@ -78,6 +81,7 @@ func DefaultConfig() Config {
 		VolumeDownKey:  KeyVolumeDown,
 		VolumeStep:     5,
 		LongPress:      1500 * time.Millisecond,
+		PairHold:       5 * time.Second,
 		RepeatDelay:    400 * time.Millisecond,
 		RepeatInterval: 150 * time.Millisecond,
 		PairTimeout:    2 * time.Minute,
@@ -133,6 +137,9 @@ type Panel struct {
 	Logger *slog.Logger
 
 	muted bool
+	// lastActivate is when the centre key last woke the assistant, for the
+	// debounce in [Panel.activate].
+	lastActivate time.Time
 }
 
 var _ wakeword.Detector = (*Panel)(nil)
@@ -164,18 +171,40 @@ func (p *Panel) Run(ctx context.Context, _ <-chan []byte, out chan<- wakeword.De
 	go func() { errc <- evdev.ReadKeys(ctx, dev, events) }()
 
 	var (
-		longT   *time.Timer
-		longC   <-chan time.Time
-		longHit bool
-		repT    *time.Timer
-		repC    <-chan time.Time
-		repD    int
+		holdT    *time.Timer
+		holdC    <-chan time.Time
+		holdHit  bool
+		center   bool // the centre key is down right now
+		centerAt time.Time
+		chord    bool // this centre press was used by a chord
+		micHeld  *time.Timer
+		micC     <-chan time.Time
+		micPair  bool // the microphone key was held for pairing
+		volDown  bool // a volume key is down right now
+		volCode  uint16
+		volAt    time.Time
+		volStep  int
+		repT     *time.Timer
+		repC     <-chan time.Time
+		repD     int
 	)
 	stopRepeat := func() {
 		if repT != nil {
 			repT.Stop()
 		}
 		repC, repD = nil, 0
+	}
+	stopHold := func() {
+		if holdT != nil {
+			holdT.Stop()
+		}
+		holdC = nil
+	}
+	stopMic := func() {
+		if micHeld != nil {
+			micHeld.Stop()
+		}
+		micC = nil
 	}
 	for {
 		select {
@@ -191,8 +220,14 @@ func (p *Panel) Run(ctx context.Context, _ <-chan []byte, out chan<- wakeword.De
 			repT = time.NewTimer(p.Config.RepeatInterval)
 			repC = repT.C
 
-		case <-longC:
-			longC, longHit = nil, true
+		case <-holdC:
+			// Held down: talk. Pairing moved to a long press of the
+			// microphone key, so a tap can act without any delay.
+			holdC, holdHit = nil, true
+			p.activate(out)
+
+		case <-micC:
+			micC, micPair = nil, true
 			p.pair()
 
 		case ev := <-events:
@@ -205,37 +240,81 @@ func (p *Panel) Run(ctx context.Context, _ <-chan []byte, out chan<- wakeword.De
 			}
 			switch ev.Code {
 			case p.Config.VolumeUpKey, p.Config.VolumeDownKey:
-				stopRepeat()
-				if pressed {
-					repD = p.Config.VolumeStep
-					if ev.Code == p.Config.VolumeDownKey {
-						repD = -repD
+				if !pressed {
+					if volDown && ev.Code == volCode {
+						volDown = false
 					}
-					p.adjustVolume(ctx, repD, true)
-					repT = time.NewTimer(p.Config.RepeatDelay)
-					repC = repT.C
+					stopRepeat()
+					continue
 				}
+				step := p.Config.VolumeStep
+				if ev.Code == p.Config.VolumeDownKey {
+					step = -step
+				}
+				if volDown && ev.Code != volCode && time.Since(volAt) < 300*time.Millisecond {
+					// Both volume keys together: clear the queue. The first key
+					// already stepped the volume, so take that step back.
+					p.adjustVolume(ctx, -volStep, false)
+					volDown = false
+					stopRepeat()
+					p.press(out, "queue_clear")
+					continue
+				}
+				stopRepeat()
+				if center && !holdHit {
+					// The centre key is held: this is a track change, not a
+					// volume step. Cancel the hold so it does not start
+					// listening in the middle of a skip.
+					chord = true
+					stopHold()
+					if ev.Code == p.Config.VolumeUpKey {
+						p.press(out, "media_next")
+					} else {
+						p.press(out, "media_previous")
+					}
+					continue
+				}
+				volDown, volCode, volAt, volStep = true, ev.Code, time.Now(), step
+				repD = step
+				p.adjustVolume(ctx, repD, true)
+				repT = time.NewTimer(p.Config.RepeatDelay)
+				repC = repT.C
 
 			case p.Config.CenterKey:
 				if pressed {
-					longHit = false
-					longT = time.NewTimer(p.Config.LongPress)
-					longC = longT.C
-				} else if longT != nil {
-					longT.Stop()
-					longC = nil
-					if !longHit {
-						p.activate(out)
-					}
+					center, chord, holdHit = true, false, false
+					centerAt = time.Now()
+					holdT = time.NewTimer(p.Config.LongPress)
+					holdC = holdT.C
+					continue
 				}
+				center = false
+				stopHold()
+				held := time.Since(centerAt)
+				p.Logger.Info("touch key: centre released", "held", held.Round(time.Millisecond),
+					"hold", holdHit, "chord", chord)
+				if holdHit || chord {
+					continue
+				}
+
+				// Act on release right away: a media button that answers a
+				// third of a second later reads as "did not work".
+				p.press(out, "media_toggle")
 
 			case p.Config.NextKey:
 				if pressed {
-					p.next(ctx)
+					p.press(out, "media_next")
 				}
 
 			case p.Config.MicKey:
 				if pressed {
+					micPair = false
+					micHeld = time.NewTimer(p.Config.PairHold)
+					micC = micHeld.C
+					continue
+				}
+				stopMic()
+				if !micPair {
 					p.toggleMic()
 				}
 			}
@@ -248,6 +327,14 @@ func (p *Panel) activate(out chan<- wakeword.Detection) {
 		p.Display.Overlay("OFF", 800*time.Millisecond)
 		return
 	}
+	// One tap often reaches us twice: the panel reports the key again right
+	// after, and the second activation cancelled the listening that had just
+	// started. A short window keeps a single press single.
+	now := time.Now()
+	if now.Sub(p.lastActivate) < 400*time.Millisecond {
+		return
+	}
+	p.lastActivate = now
 	select {
 	case out <- wakeword.Detection{Source: "touch", At: time.Now()}:
 	default:
@@ -292,13 +379,13 @@ func (p *Panel) pair() {
 	}()
 }
 
-func (p *Panel) next(ctx context.Context) {
-	m := p.Dispatcher.Media
-	if m == nil {
-		return
-	}
-	if err := m.Control(ctx, models.MediaNext); err != nil {
-		p.Logger.Warn("touch keys: next track", "err", err)
+// press reports a tap of the centre key. What it means depends on the media
+// queue, which lives in a plugin, so the server routes it.
+func (p *Panel) press(out chan<- wakeword.Detection, action string) {
+	p.Logger.Info("touch key: tap", "action", action)
+	select {
+	case out <- wakeword.Detection{Source: "touch-key", Keyword: action, At: time.Now()}:
+	default:
 	}
 }
 

@@ -162,6 +162,7 @@ func TestPanel(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.Device = fifo
 	cfg.LongPress = 100 * time.Millisecond
+	cfg.PairHold = 300 * time.Millisecond
 	p := &Panel{
 		Config:     cfg,
 		Dispatcher: &controller.Dispatcher{Volume: vol, Bluetooth: bt},
@@ -193,33 +194,59 @@ func TestPanel(t *testing.T) {
 	defer w.Close()
 	send := func(code uint16, v int32) { w.Write(event(code, v)) }
 
-	// Short centre press activates the assistant.
+	// A short centre press is a media button; the server routes it to the queue.
 	send(KeyVoice, 1)
 	send(KeyVoice, 0)
 	select {
 	case d := <-out:
-		if d.Source != "touch" {
-			t.Errorf("detection source = %q", d.Source)
+		if d.Source != "touch-key" || d.Keyword != "media_toggle" {
+			t.Errorf("detection = %q/%q, want touch-key/media_toggle", d.Source, d.Keyword)
 		}
 	case <-time.After(time.Second):
-		t.Fatal("short press did not activate the assistant")
+		t.Fatal("short press did not report a media button")
 	}
 
-	// Long centre press pairs and does not activate.
+	// Holding the centre key asks the assistant to listen.
 	send(KeyVoice, 1)
 	select {
-	case <-bt.paired:
+	case d := <-out:
+		if d.Source != "touch" {
+			t.Errorf("long press source = %q, want touch", d.Source)
+		}
 	case <-time.After(time.Second):
-		t.Fatal("long press did not start pairing")
+		t.Fatal("long press did not activate the assistant")
 	}
 	send(KeyVoice, 0)
+
+	// Centre held plus volume up skips the track and leaves the volume alone.
+	send(KeyVoice, 1)
+	send(KeyVolumeUp, 1)
+	send(KeyVolumeUp, 0)
+	send(KeyVoice, 0)
+	select {
+	case d := <-out:
+		if d.Source != "touch-key" || d.Keyword != "media_next" {
+			t.Errorf("chord = %q/%q, want touch-key/media_next", d.Source, d.Keyword)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("chord did not report the next track")
+	}
 
 	// Volume up by one step.
 	send(KeyVolumeUp, 1)
 	send(KeyVolumeUp, 0)
 
-	// Mic mute.
+	// Mic mute by a tap.
 	send(KeyMicMute, 1)
+	send(KeyMicMute, 0)
+
+	// Holding the microphone key pairs instead of muting.
+	send(KeyMicMute, 1)
+	select {
+	case <-bt.paired:
+	case <-time.After(2 * time.Second):
+		t.Fatal("holding the microphone key did not start pairing")
+	}
 	send(KeyMicMute, 0)
 
 	time.Sleep(100 * time.Millisecond)
@@ -230,10 +257,10 @@ func TestPanel(t *testing.T) {
 		t.Error("microphone should be muted")
 	}
 	if len(out) != 0 {
-		t.Error("long press must not activate the assistant")
+		t.Error("only the short press, the hold and the chord report a detection")
 	}
 	keysMu.Lock()
-	if want := []string{"voice", "voice", "volume_up", "mic"}; !slices.Equal(keys, want) {
+	if want := []string{"voice", "voice", "voice", "volume_up", "volume_up", "mic", "mic"}; !slices.Equal(keys, want) {
 		t.Errorf("OnKey presses = %v, want %v", keys, want)
 	}
 	// The volume key and the mute key answer with tones; nothing else does.
@@ -244,7 +271,51 @@ func TestPanel(t *testing.T) {
 	ov.mu.Lock()
 	defer ov.mu.Unlock()
 	// Muting shows no text: the ring and the face show it.
-	if want := []string{"bt", "55"}; len(ov.text) != 2 || ov.text[0] != want[0] || ov.text[1] != want[1] {
+	if want := []string{"55", "bt"}; len(ov.text) != 2 || ov.text[0] != want[0] || ov.text[1] != want[1] {
 		t.Errorf("overlays = %v, want %v", ov.text, want)
+	}
+}
+
+// TestVolumeChordClearsQueue covers "«+» and «−» together": the queue is
+// cleared instead of the volume being stepped twice.
+func TestVolumeChordClearsQueue(t *testing.T) {
+	fifo := filepath.Join(t.TempDir(), "event0")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Skip("mkfifo:", err)
+	}
+	vol := &fakeVolume{level: 50}
+	cfg := DefaultConfig()
+	cfg.Device = fifo
+	p := &Panel{Config: cfg, Dispatcher: &controller.Dispatcher{Volume: vol}, Display: &overlays{}}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	out := make(chan wakeword.Detection, 4)
+	go p.Run(ctx, nil, out)
+
+	w, err := os.OpenFile(fifo, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	send := func(code uint16, v int32) { w.Write(event(code, v)) }
+
+	send(KeyVolumeUp, 1)
+	time.Sleep(30 * time.Millisecond)
+	send(KeyVolumeDown, 1)
+	send(KeyVolumeDown, 0)
+	send(KeyVolumeUp, 0)
+
+	select {
+	case d := <-out:
+		if d.Source != "touch-key" || d.Keyword != "queue_clear" {
+			t.Fatalf("detection = %q/%q, want touch-key/queue_clear", d.Source, d.Keyword)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("the chord did not report a queue clear")
+	}
+	time.Sleep(50 * time.Millisecond)
+	if lvl, _ := vol.Get(ctx); lvl.Level != 50 {
+		t.Fatalf("volume = %d, want 50: the chord must not change it", lvl.Level)
 	}
 }

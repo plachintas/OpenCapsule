@@ -105,6 +105,8 @@ type session struct {
 	failed    bool      // the current turn produced an error
 	replied   bool      // the current turn produced audio
 	ducked    bool      // media was paused by us and must be resumed
+	dropped   bool      // the reply of this turn was cancelled; drop its audio
+	byButton  bool      // listening was started by the centre key
 	heard     strings.Builder
 	said      strings.Builder
 
@@ -221,14 +223,26 @@ func (s *session) sendAudio(ctx context.Context, pcm []byte) {
 // onWake handles a wake word detection.
 func (s *session) onWake(ctx context.Context, d wakeword.Detection) {
 	s.a.log.Info("wake", "source", d.Source, "keyword", d.Keyword, "state", s.state)
+	if d.Source == "touch-key" {
+		s.onButton(ctx, d.Keyword, d.At)
+		return
+	}
 	switch s.state {
 	case stateListening:
 		// A second press stops the request being recorded. A keyword
 		// spotter firing again is most likely hearing the same phrase.
-		if d.Source != "exec" && d.Source != "server" {
-			s.cancelListening(ctx, "activation pressed again")
-			s.a.PlayEarcon(ctx, audio.EarconDone)
+		if d.Source == "exec" || d.Source == "server" {
+			return
 		}
+		// One tap sometimes arrives twice, and cancelling the listening that
+		// had just begun reads as "the button does not work". Keep it, but do
+		// not let a repeat right after the start kill the recording.
+		if !d.At.IsZero() && d.At.Sub(s.since) < 1200*time.Millisecond {
+			s.a.log.Info("wake ignored: listening just started", "source", d.Source)
+			return
+		}
+		s.cancelListening(ctx, "activation pressed again")
+		s.a.PlayEarcon(ctx, audio.EarconDone)
 		return
 	case stateThinking, stateSpeaking:
 		if s.announce && s.askListen {
@@ -239,6 +253,7 @@ func (s *session) onWake(ctx context.Context, d wakeword.Detection) {
 		}
 		// Barge-in: drop the current reply. Starting a new turn makes the
 		// model abandon the previous one.
+		s.dropped = true
 		s.stopPlayback()
 		if s.speech {
 			s.send(ctx, &models.Message{Type: models.TypeTurnCancel, TurnID: s.turnID})
@@ -251,15 +266,65 @@ func (s *session) onWake(ctx context.Context, d wakeword.Detection) {
 		// turn before the person says a word.
 		s.idle, s.idleBytes, s.idleAt = nil, 0, time.Time{}
 	}
-	s.startListening(ctx, 0)
+	// The idle buffer holds the phrase that started before the wake word was
+	// recognised; a button press does not need it and the buffered music tail
+	// then kills the listening.
+	s.startListening(ctx, 0, d.Source != "touch" && d.Source != "touch-key", d.Source == "touch")
+}
+
+// onButton handles a tap of the speaker's centre key. Play, pause and track
+// skipping belong to the media queue, which lives in a plugin, so the server
+// decides; stopping the assistant mid-sentence stays local.
+func (s *session) onButton(ctx context.Context, action string, at time.Time) {
+	if action == "" {
+		return
+	}
+	if action == "queue_clear" {
+		// Clearing the queue has nothing to do with the dialogue state: the
+		// queue lives in the plugin, so it always goes to the server.
+		s.send(ctx, &models.Message{Type: models.TypeButton, Button: &models.Button{Action: action}})
+		return
+	}
+	switch s.state {
+	case stateListening:
+		// A hold that starts listening often drags a phantom press about a
+		// second later; right after a button-started recording it must not
+		// cancel. A follow-up window is different: there a press is a real
+		// cancel and must work at once.
+		if s.byButton && !at.IsZero() && at.Sub(s.since) < 1500*time.Millisecond {
+			s.a.log.Info("button ignored: listening just started", "action", action)
+			return
+		}
+		s.cancelListening(ctx, "button pressed")
+		s.a.PlayEarcon(ctx, audio.EarconDone)
+	case stateThinking, stateSpeaking:
+		// Without the flag the next audio chunk of the cancelled reply opened
+		// a fresh stream and the assistant carried on talking.
+		s.dropped = true
+		s.stopPlayback()
+		if s.speech {
+			s.send(ctx, &models.Message{Type: models.TypeTurnCancel, TurnID: s.turnID})
+		}
+		// The same short tone as a cancelled recording: without it the owner
+		// cannot tell a button press from the reply simply timing out.
+		s.a.PlayEarcon(ctx, audio.EarconDone)
+		// The server cancels quietly — cancelTurn() closes the model session and
+		// sends no turn_complete — so the ring kept spinning green and the eyes
+		// stayed in "speaking" until a timeout. End the turn here.
+		s.goIdle(ctx)
+	default:
+		s.send(ctx, &models.Message{Type: models.TypeButton, Button: &models.Button{Action: action}})
+	}
 }
 
 // startListening records a request; timeout bounds the wait for speech
 // (zero: the endpointer's default).
-func (s *session) startListening(ctx context.Context, timeout time.Duration) {
+func (s *session) startListening(ctx context.Context, timeout time.Duration, replay, byButton bool) {
 	s.turnSeq++
 	s.turnID = fmt.Sprintf("%s-%d-%d", s.a.cfg.DeviceID, time.Now().Unix(), s.turnSeq)
 	s.speech, s.confirmed, s.speechDur = false, false, 0
+	s.dropped = false
+	s.byButton = byButton
 	s.pending = s.pending[:0]
 	s.failed, s.replied, s.remote, s.ending = false, false, false, false
 	s.maxDB = -120
@@ -279,7 +344,15 @@ func (s *session) startListening(ctx context.Context, timeout time.Duration) {
 		s.deafUntil = time.Now().Add(earcon + 80*time.Millisecond)
 	}
 	s.setState(stateListening)
-	s.replayIdle(ctx)
+	if replay {
+		s.replayIdle(ctx)
+		// The replay is processed in a burst, so every buffered frame counts
+		// towards the no-speech budget and a music tail inside it can even look
+		// like a finished utterance. Give the person a fresh window after it.
+		if !s.ep.Started() {
+			s.ep.Reset(timeout)
+		}
+	}
 }
 
 // onFrame handles 20 ms of microphone audio.
@@ -394,7 +467,7 @@ func (s *session) listenForAnswer(ctx context.Context, announceID string) {
 		s.goIdle(ctx)
 		return
 	}
-	s.startListening(ctx, s.a.cfg.AnswerTimeout)
+	s.startListening(ctx, s.a.cfg.AnswerTimeout, false, false)
 	s.replyTo = announceID
 }
 
@@ -433,6 +506,9 @@ func (s *session) pushPreroll(f []byte) {
 func (s *session) onAudio(ctx context.Context, pcm []byte) {
 	if s.state != stateThinking && s.state != stateSpeaking {
 		return // stale audio of an abandoned turn
+	}
+	if s.dropped {
+		return // the owner stopped this reply; do not reopen the stream
 	}
 	if s.stream == nil {
 		st, err := s.a.player.Open(ctx, s.outFormat)
@@ -633,7 +709,7 @@ func (s *session) afterReply(ctx context.Context) {
 		return
 	}
 	if s.a.cfg.FollowUp && s.replied && !s.failed && !s.remote && !s.ending {
-		s.startListening(ctx, s.a.cfg.FollowUpTimeout)
+		s.startListening(ctx, s.a.cfg.FollowUpTimeout, false, false)
 		return
 	}
 	s.goIdle(ctx)
@@ -683,13 +759,23 @@ func (s *session) duck(ctx context.Context) {
 	if !s.a.cfg.DuckMedia || m == nil || s.ducked {
 		return
 	}
+	// Only a stream that is actually playing may be paused: marking a paused
+	// one as ducked made unduck resume it after the conversation, so music the
+	// owner had paused started by itself. Status is a local, cheap call; the
+	// Control below must not park the session loop (it waits up to half a
+	// second for the device, and the capture side drops frames meanwhile).
 	st, err := m.Status(ctx)
 	if err != nil || !st.Playing {
 		return
 	}
-	if err := m.Control(ctx, models.MediaPause); err == nil {
-		s.ducked = true
-	}
+	s.ducked = true
+	go func() {
+		if err := m.Control(ctx, models.MediaPause); err != nil {
+			s.a.log.Warn("pause media", "err", err)
+			return
+		}
+		s.a.log.Info("media paused for the conversation", "title", st.Title)
+	}()
 }
 
 func (s *session) unduck(ctx context.Context) {
@@ -699,5 +785,7 @@ func (s *session) unduck(ctx context.Context) {
 	s.ducked = false
 	if err := s.a.dispatcher.Media.Control(ctx, models.MediaPlay); err != nil {
 		s.a.log.Warn("resume media", "err", err)
+		return
 	}
+	s.a.log.Info("media resumed after the conversation")
 }

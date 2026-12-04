@@ -138,6 +138,9 @@ func (e *Endpointer) Reset(noSpeechTimeout time.Duration) {
 	}
 }
 
+// Started reports whether speech has been detected in the current utterance.
+func (e *Endpointer) Started() bool { return e.started }
+
 // NoiseFloor returns the current noise floor estimate in dBFS.
 func (e *Endpointer) NoiseFloor() float64 { return e.floor }
 

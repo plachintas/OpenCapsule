@@ -115,3 +115,24 @@ func TestEndpointerFluctuatingNoise(t *testing.T) {
 	}
 	t.Fatalf("utterance did not end within 2s of noise (floor %.1f dBFS)", e.NoiseFloor())
 }
+
+// TestResetAfterReplayKeepsTheNoSpeechWindow covers the speaker replaying its
+// idle buffer on a wake: five seconds of buffered audio used nearly all of the
+// six-second window, so a press ended with "no speech detected" a second later.
+func TestResetAfterReplayKeepsTheNoSpeechWindow(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.NoSpeechTimeout = 6 * time.Second
+	e := New(cfg)
+	frame := make([]byte, 960) // 20 ms of 48 kHz mono S16 silence
+	for i := 0; i < 250; i++ { // 5 s of replayed idle audio
+		if got := e.Process(frame, 20*time.Millisecond); got == NoSpeech {
+			t.Fatalf("no speech before the replay finished, at %d", i)
+		}
+	}
+	e.Reset(0)                // the session gives a fresh window after the replay
+	for i := 0; i < 50; i++ { // 1 s of listening
+		if got := e.Process(frame, 20*time.Millisecond); got != Waiting {
+			t.Fatalf("decision %v after the reset, want Waiting", got)
+		}
+	}
+}
