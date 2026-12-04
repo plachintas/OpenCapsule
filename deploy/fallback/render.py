@@ -35,7 +35,7 @@ HOURS = {
     9: "Сейчас девять часов.",
     10: "Сейчас десять часов.",
     11: "Сейчас одиннадцать часов.",
-    12: "Сейчас двенадцать часов.",
+    12: "Сейчас полдень.",
     13: "Сейчас час дня.",
     14: "Сейчас два часа дня.",
     15: "Сейчас три часа дня.",
@@ -49,17 +49,19 @@ HOURS = {
     23: "Сейчас одиннадцать часов вечера.",
 }
 
+# Однословные фразы TTS иногда не озвучивает вовсе (finishReason OTHER, аудио
+# нет), поэтому короткие ответы сформулированы чуть длиннее — смысл тот же.
 PHRASES = {
-    "on": "Включила.",
-    "off": "Выключила.",
-    "done": "Готово.",
-    "paused": "Пауза.",
+    "on": "Готово, включила.",
+    "off": "Готово, выключила.",
+    "done": "Сделано.",
+    "paused": "Поставила на паузу.",
     "resumed": "Продолжаю.",
-    "stopped": "Остановила.",
-    "next": "Следующий.",
-    "previous": "Предыдущий.",
-    "louder": "Громче.",
-    "quieter": "Тише.",
+    "stopped": "Остановила музыку.",
+    "next": "Следующий трек.",
+    "previous": "Включаю предыдущий трек.",
+    "louder": "Сделала громче.",
+    "quieter": "Сделала тише.",
     "unknown": "Не поняла, повторите.",
     "failed": "Не получилось.",
     "retry": "Пробую вернуться в обычный режим.",
@@ -76,8 +78,11 @@ def api_key():
 
 
 def synth(key, text):
+    # Без обёртки модель иногда решает «ответить текстом» вместо озвучки
+    # (400 «Model tried to generate text») или отдаёт пустой ответ, особенно
+    # на короткой фразе. «Произнеси дословно» убирает оба случая.
     body = {
-        "contents": [{"parts": [{"text": text}]}],
+        "contents": [{"parts": [{"text": "Произнеси дословно, без пояснений: «%s»" % text}]}],
         "generationConfig": {
             "responseModalities": ["AUDIO"],
             "speechConfig": {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": VOICE}}},
@@ -132,7 +137,7 @@ def main():
             except urllib.error.HTTPError as e:
                 detail = e.read().decode(errors="replace")[:300]
                 print("%s: HTTP %s (попытка %d) %s" % (name, e.code, attempt, detail[:160]), flush=True)
-                if e.code != 429:
+                if e.code not in (429, 400):
                     raise
                 wait = BACKOFF * attempt
                 print("  жду %.0f с" % wait, flush=True)
