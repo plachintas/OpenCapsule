@@ -16,7 +16,11 @@ import urllib.request
 
 MODEL = "gemini-2.5-flash-preview-tts"
 VOICE = "Kore"
-OUT = "/home/ap/marusya/fallback"
+OUT = os.environ.get("FALLBACK_OUT", "/home/ap/marusya/fallback")
+# Пауза между запросами и выдержка после 429: у free-плана лимит TTS очень
+# узкий, поэтому рендер идёт медленно, но без ручных повторов.
+DELAY = float(os.environ.get("FALLBACK_DELAY", "12"))
+BACKOFF = float(os.environ.get("FALLBACK_BACKOFF", "60"))
 
 HOURS = {
     0: "Сейчас двенадцать часов ночи.",
@@ -121,24 +125,25 @@ def main():
     print("фраз: %d, к рендеру: %d" % (len(PHRASES), len(todo)), flush=True)
     for i, (name, text) in enumerate(todo, 1):
         pcm = None
-        for attempt in range(3):
+        for attempt in range(1, 6):
             try:
                 pcm = synth(key, text)
                 break
             except urllib.error.HTTPError as e:
-                detail = e.read().decode(errors="replace")[:200]
-                print("%s: HTTP %s %s" % (name, e.code, detail), flush=True)
-                if e.code == 429 and attempt < 2:
-                    time.sleep(20)
-                    continue
-                raise
+                detail = e.read().decode(errors="replace")[:300]
+                print("%s: HTTP %s (попытка %d) %s" % (name, e.code, attempt, detail[:160]), flush=True)
+                if e.code != 429:
+                    raise
+                wait = BACKOFF * attempt
+                print("  жду %.0f с" % wait, flush=True)
+                time.sleep(wait)
         if not pcm:
             print("%2d/%d %-10s пропущено" % (i, len(todo), name), flush=True)
             continue
         with open(os.path.join(OUT, name + ".pcm"), "wb") as f:
             f.write(pcm)
         print("%2d/%d %-10s %.2f с" % (i, len(todo), name, len(pcm) / 48000), flush=True)
-        time.sleep(3)
+        time.sleep(DELAY)
     print("готово")
 
 
