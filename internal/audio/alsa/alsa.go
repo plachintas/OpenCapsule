@@ -29,6 +29,7 @@ import (
 	"os/exec"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/yawaflua/marusya-gemini/internal/audio"
@@ -42,6 +43,11 @@ type Muter interface {
 	SetMuted(ctx context.Context, muted bool) error
 }
 
+// muteIdleDelay is how long the amplifier stays on after the last stream ends.
+// Earcons are tens of milliseconds long, so without the delay every click
+// switched the mixer off under the music that was still playing.
+const muteIdleDelay = time.Second
+
 type Config struct {
 	// CaptureDevice and PlaybackDevice are ALSA PCM names, e.g. "default",
 	// "plughw:0,0" or a dsnoop/dmix device from asound.conf.
@@ -54,6 +60,9 @@ type Config struct {
 	// the first sample: the speaker's amplifier hisses on digital silence.
 	// nil disables it.
 	Mute Muter
+	// MuteIdle overrides how long the amplifier stays on after the last
+	// stream ends. Defaults to [muteIdleDelay].
+	MuteIdle time.Duration
 	// FrameDuration is the size of captured frames. Defaults to 20 ms.
 	FrameDuration time.Duration
 	Logger        *slog.Logger
@@ -74,6 +83,9 @@ func (c *Config) setDefaults() {
 	}
 	if c.FrameDuration == 0 {
 		c.FrameDuration = 20 * time.Millisecond
+	}
+	if c.MuteIdle <= 0 {
+		c.MuteIdle = muteIdleDelay
 	}
 	if c.Logger == nil {
 		c.Logger = slog.Default()
@@ -150,7 +162,8 @@ func (c *Capture) record(ctx context.Context, out chan<- []byte) error {
 
 // Player plays to an ALSA device.
 type Player struct {
-	cfg Config
+	cfg  Config
+	gate *muteGate
 }
 
 var _ audio.Player = (*Player)(nil)
@@ -158,34 +171,118 @@ var _ audio.Player = (*Player)(nil)
 // NewPlayer creates a player.
 func NewPlayer(cfg Config) *Player {
 	cfg.setDefaults()
-	return &Player{cfg: cfg}
+	p := &Player{cfg: cfg}
+	if cfg.Mute != nil {
+		p.gate = newMuteGate(cfg.Mute, cfg.MuteIdle, cfg.Logger)
+	}
+	return p
 }
 
 // Open implements [audio.Player].
 func (p *Player) Open(ctx context.Context, f models.AudioFormat) (audio.Stream, error) {
-	p.setMuted(ctx, false)
+	release := func() {}
+	if p.gate != nil {
+		p.gate.acquire(ctx)
+		release = p.gate.release
+	}
 	cmd := exec.Command(p.cfg.AplayPath, formatArgs(p.cfg.PlaybackDevice, f)...)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
+		release()
 		return nil, err
 	}
 	if err := cmd.Start(); err != nil {
+		release()
 		return nil, fmt.Errorf("start %s: %w", p.cfg.AplayPath, err)
 	}
-	s := &stream{cmd: cmd, stdin: stdin, queue: make(chan []byte, 2048), done: make(chan struct{}), mute: p.cfg.Mute, log: p.cfg.Logger}
+	s := &stream{cmd: cmd, stdin: stdin, queue: make(chan []byte, playbackQueue), done: make(chan struct{}), release: release, log: p.cfg.Logger}
 	go s.loop()
 	return s, nil
 }
 
-// setMuted switches the idle-mute control, if one is configured.
-func (p *Player) setMuted(ctx context.Context, muted bool) {
-	if p.cfg.Mute == nil {
-		return
+// muteGate owns the idle-mute control for every stream of one player.
+//
+// Each stream unmuted the amplifier when it opened and muted it again when it
+// ended, regardless of the other streams: a short earcon (volume click, mute
+// key, listen chime) finishing under a playing music stream switched the
+// amplifier off, and the music went silent without stopping. The gate counts
+// open streams and mutes only after the last one has been gone for the idle
+// delay, which also keeps the amplifier from clicking between back-to-back
+// sounds.
+type muteGate struct {
+	mu    sync.Mutex
+	mute  Muter
+	idle  time.Duration
+	log   *slog.Logger
+	open  int
+	muted bool
+	timer *time.Timer
+}
+
+func newMuteGate(m Muter, idle time.Duration, log *slog.Logger) *muteGate {
+	if idle <= 0 {
+		idle = muteIdleDelay
 	}
-	if err := p.cfg.Mute.SetMuted(ctx, muted); err != nil {
-		p.cfg.Logger.Debug("alsa: idle mute", "muted", muted, "err", err)
+	// The agent mutes the control before the first stream, so the gate starts
+	// out muted and the first stream always unmutes. Assuming the worst costs
+	// one harmless mixer write.
+	return &muteGate{mute: m, idle: idle, log: log, muted: true}
+}
+
+// acquire reports a stream that is starting: it cancels the pending mute and
+// unmutes the amplifier if it was muted.
+func (g *muteGate) acquire(ctx context.Context) {
+	g.mu.Lock()
+	g.open++
+	if g.timer != nil {
+		g.timer.Stop()
+		g.timer = nil
+	}
+	need := g.muted
+	g.mu.Unlock()
+	if need {
+		g.set(ctx, false)
 	}
 }
+
+// release reports a stream that ended. Once the last one is gone the amplifier
+// is muted after the idle delay.
+func (g *muteGate) release() {
+	g.mu.Lock()
+	if g.open > 0 {
+		g.open--
+	}
+	if g.open > 0 || g.timer != nil {
+		g.mu.Unlock()
+		return
+	}
+	g.timer = time.AfterFunc(g.idle, g.quiet)
+	g.mu.Unlock()
+}
+
+func (g *muteGate) quiet() {
+	g.mu.Lock()
+	g.timer = nil
+	idle := g.open == 0
+	g.mu.Unlock()
+	if idle {
+		g.set(context.Background(), true)
+	}
+}
+
+func (g *muteGate) set(ctx context.Context, muted bool) {
+	if err := g.mute.SetMuted(ctx, muted); err != nil {
+		g.log.Debug("alsa: idle mute", "muted", muted, "err", err)
+		return
+	}
+	g.mu.Lock()
+	g.muted = muted
+	g.mu.Unlock()
+}
+
+// playbackQueue bounds the buffered audio: a few seconds. A longer queue hid a
+// dead aplay for minutes, because the writer kept filling it without a sound.
+const playbackQueue = 64
 
 // ErrOverflow is returned when the playback queue is full.
 var ErrOverflow = errors.New("alsa: playback queue overflow")
@@ -194,13 +291,14 @@ var ErrOverflow = errors.New("alsa: playback queue overflow")
 var errStreamClosed = errors.New("alsa: stream closed")
 
 type stream struct {
-	cmd   *exec.Cmd
-	mute  Muter
-	log   *slog.Logger
-	stdin io.WriteCloser
-	queue chan []byte
-	done  chan struct{}
-	err   error
+	cmd     *exec.Cmd
+	release func()
+	log     *slog.Logger
+	stdin   io.WriteCloser
+	queue   chan []byte
+	done    chan struct{}
+	err     error
+	dead    atomic.Bool // the device is gone; writes fail from now on
 
 	mu     sync.Mutex
 	closed bool
@@ -213,24 +311,24 @@ func (s *stream) loop() {
 		if werr != nil {
 			continue // discard the rest after a failure or abort
 		}
-		_, werr = s.stdin.Write(b)
+		if _, werr = s.stdin.Write(b); werr != nil {
+			// aplay died or lost the PCM: the producer must hear about it
+			// right away instead of buffering minutes of silence.
+			s.dead.Store(true)
+		}
 	}
 	s.stdin.Close()
 	err := s.cmd.Wait()
 	s.err = errors.Join(werr, err)
-	// The amplifier is silent again: mute the control so it does not hiss on
-	// the idle digital level.
-	if s.mute != nil {
-		if merr := s.mute.SetMuted(context.Background(), true); merr != nil {
-			s.log.Debug("alsa: idle mute", "err", merr)
-		}
-	}
+	// This stream is done; the mute gate decides whether the amplifier may go
+	// back to sleep or another stream is still using it.
+	s.release()
 }
 
 func (s *stream) Write(pcm []byte) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.closed {
+	if s.closed || s.dead.Load() {
 		return errStreamClosed
 	}
 	select {
