@@ -125,6 +125,14 @@ func TestFallbackAnswersWithoutProvider(t *testing.T) {
 	if !s.fb.Active() {
 		t.Error("a provider failure must arm the automatic fallback")
 	}
+	// The answered turn must leave the session idle: a session stuck in
+	// "thinking" drops every wake word, and the speaker goes deaf after the
+	// first local answer.
+	for _, d := range s.sessions() {
+		if st := d.info().State; st != "idle" {
+			t.Errorf("after a local answer the session is %q, want idle", st)
+		}
+	}
 }
 
 // TestFallbackOffReportsError checks the switch: with the fallback off the

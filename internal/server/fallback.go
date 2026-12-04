@@ -114,6 +114,12 @@ func (d *deviceSession) answerLocally(turnID string, pcm []byte) {
 		d.log.Warn("fallback: no reply audio", "phrase", key, "err", err)
 	}
 	d.send(&models.Message{Type: models.TypeTurnComplete, TurnID: turnID})
+	// The turn is over: without this the session stays "thinking" and every
+	// wake word is dropped as if the speaker were still busy, so it goes deaf
+	// after the first local answer.
+	d.mu.Lock()
+	d.awaiting = false
+	d.mu.Unlock()
 	d.srv.events.devicesChanged()
 }
 

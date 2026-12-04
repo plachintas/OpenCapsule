@@ -665,7 +665,12 @@ func (d *deviceSession) endTurn(cancelled bool) {
 	ps, was := d.ps, d.inTurn
 	fb, pcm, turnID := d.fbTurn, d.fbPCM, d.turnID
 	d.inTurn, d.fbTurn, d.fbPCM = false, false, nil
-	d.awaiting = !cancelled
+	if was {
+		// Only a turn that actually started owes a reply: a stray turn_end
+		// from the device would otherwise leave the session "thinking" and
+		// swallow every wake word.
+		d.awaiting = !cancelled
+	}
 	if cancelled {
 		d.suppress = true
 	}
