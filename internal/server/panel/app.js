@@ -423,6 +423,7 @@ function renderDetail() {
   // inputs keep their focus and values.
   if (box.dataset.session !== d.session || !box.firstElementChild || box.querySelector(".empty-state")) {
     box.replaceChildren($("#tpl-device-detail").content.cloneNode(true));
+    syncFallback();
     box.dataset.session = d.session;
     wireDetail(box, d.session);
     fillProfile(box, d);
@@ -970,6 +971,16 @@ $("#history-device").addEventListener("change", (e) => {
 
 // ---------- settings ----------
 
+// syncFallback fills the fallback card. It lives in the device template, so
+// the elements exist only after a speaker pane is rendered.
+function syncFallback() {
+  const sel = $("#set-fallback");
+  const settings = (state.info && state.info.settings) || {};
+  if (sel) sel.value = (state.info && state.info.fallback && state.info.fallback.mode) || settings.fallback || "auto";
+  const hint = $("#fallback-hint");
+  if (hint) hint.textContent = fallbackHint(state.info && state.info.fallback, settings.fallback);
+}
+
 // fallbackHint explains what the local answers do right now: the mode alone
 // says little, and an active window is what the operator needs to see.
 function fallbackHint(fb, mode) {
@@ -994,9 +1005,8 @@ function renderSettings() {
   $("#set-voice").value = s.voice || "";
   $("#set-model").value = s.model || "";
   $("#set-wake").value = s.wake_words || "";
-  $("#set-fallback").value = (state.info.fallback && state.info.fallback.mode) || s.fallback || "auto";
-  $("#fallback-hint").textContent = fallbackHint(state.info.fallback, s.fallback);
   $("#set-wake").disabled = !state.info.wake;
+  syncFallback();
   $("#wake-hint").textContent = state.info.wake
     ? "Русские слова ищет Vosk (быстро), остальные (иврит, латиница) ищет Whisper. Пустое поле — слушать только кнопку и штатный детектор колонки."
     : "Распознаватель на сервере не подключён: задайте MARUSYA_WAKE_URL и запустите контейнер marusya-wake.";
@@ -1012,8 +1022,8 @@ function renderSettings() {
 // The fallback switch lives on the speakers tab and applies right away: the
 // settings form carries the only value it changes, so submitting that form
 // keeps validation and the "saved" notice in one place.
-$("#set-fallback").addEventListener("change", () => {
-  $("#settings-form").requestSubmit();
+document.addEventListener("change", (e) => {
+  if (e.target && e.target.id === "set-fallback") $("#settings-form").requestSubmit();
 });
 
 $("#settings-form").addEventListener("submit", async (e) => {

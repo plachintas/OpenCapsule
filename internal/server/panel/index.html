@@ -60,20 +60,6 @@
     <!-- Devices -->
     <section id="tab-devices" class="tabpane">
       <div class="server-line muted" id="server-line"></div>
-      <div class="card fallback-card" id="fallback-card">
-        <div class="fallback-text">
-          <h2>Резервный режим</h2>
-          <small class="hint" id="fallback-hint"></small>
-        </div>
-        <label class="field fallback-field">
-          <span>Когда модель недоступна</span>
-          <select id="set-fallback">
-            <option value="auto">авто — сам после отказа модели</option>
-            <option value="off">выключен — колонка сообщит об ошибке</option>
-            <option value="force">включён — облако не используется</option>
-          </select>
-        </label>
-      </div>
       <div class="devices-layout">
         <aside class="device-list" id="device-list"></aside>
         <div class="device-detail" id="device-detail"></div>
@@ -490,6 +476,21 @@
       <button class="btn tonal" type="submit">Добавить</button>
     </form>
     <p class="hint">Колонка звонит сама, даже если сервер недоступен. Выключить — нажать на колонку или сказать «Маруся». Звонит до 10 минут.</p>
+  </div>
+
+  <div class="card fallback-card">
+    <div class="fallback-text">
+      <h3>Резервный режим</h3>
+      <p class="hint" id="fallback-hint"></p>
+    </div>
+    <label class="field fallback-field">
+      <span>Когда модель недоступна</span>
+      <select id="set-fallback">
+        <option value="auto">авто — сам после отказа модели</option>
+        <option value="off">выключен — колонка сообщит об ошибке</option>
+        <option value="force">включён — облако не используется</option>
+      </select>
+    </label>
   </div>
 
   <form class="card settings" data-f="profile-form">
