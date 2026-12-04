@@ -46,7 +46,11 @@ func (p *fakePanel) Text(s string) error {
 	return nil
 }
 
-func (p *fakePanel) Off() {}
+func (p *fakePanel) Off() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.log = append(p.log, "off")
+}
 
 func (p *fakePanel) Colon(on bool) {
 	p.mu.Lock()
@@ -145,7 +149,7 @@ func TestHoldAfterEvent(t *testing.T) {
 				t.Error("the face stayed instead of giving way to the clock")
 			}
 			if !f.showClock() {
-				t.Error("the clock did not come back")
+				t.Error("showClock did not take the panel")
 			}
 			if want := "text:" + at.Format("1504"); !slices.Contains(p.all(), want) {
 				t.Errorf("panel did not return to the clock: %v", p.all())
@@ -217,7 +221,7 @@ func showsClock(p interface{ all() []string }) bool {
 }
 
 func TestAmbient(t *testing.T) {
-	for lux, want := range map[float64]int{0: 10, 10: 41, 100: 70, 5000: 100} {
+	for lux, want := range map[float64]int{0: 1, 0.5: 1, 10: 41, 100: 70, 5000: 100} {
 		if got := BrightnessFor(lux); got != want {
 			t.Errorf("BrightnessFor(%v) = %d, want %d", lux, got, want)
 		}
@@ -241,7 +245,7 @@ func TestAmbient(t *testing.T) {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if want := []int{10, 79}; !slices.Equal(p.pct, want) {
+	if want := []int{1, 79}; !slices.Equal(p.pct, want) {
 		t.Errorf("brightness = %v, want %v", p.pct, want)
 	}
 }

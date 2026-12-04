@@ -44,10 +44,17 @@ const (
 	lightAbove = 3.0
 )
 
-// BrightnessFor maps ambient illuminance to display brightness: 10% in the
-// dark, about 40% at 10 lux, 70% at 100 lux and full brightness in daylight.
+// darkBrightness is the panel's step in a dark room: 1 % (about 3 of 255), the
+// lowest the driver accepts, so the clock is readable up close and nothing more.
+const darkBrightness = 1
+
+// BrightnessFor maps ambient illuminance to display brightness: the minimum in
+// the dark, about 40% at 10 lux, 70% at 100 lux and full brightness in daylight.
 func BrightnessFor(lux float64) int {
-	return int(max(10, min(100, 10+30*math.Log10(max(0, lux)+1))))
+	if lux < darkBelow {
+		return darkBrightness
+	}
+	return int(max(darkBrightness, min(100, 10+30*math.Log10(max(0, lux)+1))))
 }
 
 // errorHold is how long the sad face stays after an error.
