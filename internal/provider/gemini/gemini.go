@@ -259,6 +259,14 @@ func (p *Provider) liveConfig(opts provider.SessionOptions, voice string) *genai
 	if p.cfg.GoogleSearch {
 		cfg.Tools = append(cfg.Tools, &genai.Tool{GoogleSearch: &genai.GoogleSearch{}})
 	}
+	// Newer Live models owe their speed to a thinking budget, and a non-minimal
+	// budget turns function calls asynchronous ("NON_BLOCKING"), which our
+	// turnComplete-driven session does not expect. MINIMAL keeps the old
+	// lifecycle, so migrating is a model string, not a rewrite. The field is
+	// only sent to models that support thinking: 2.5 native audio rejects it.
+	if strings.HasPrefix(p.model, "gemini-4") || strings.HasPrefix(p.model, "gemini-3.8") {
+		cfg.ThinkingConfig = &genai.ThinkingConfig{ThinkingLevel: genai.ThinkingLevelMinimal}
+	}
 	return cfg
 }
 
