@@ -970,6 +970,20 @@ $("#history-device").addEventListener("change", (e) => {
 
 // ---------- settings ----------
 
+// fallbackHint explains what the local answers do right now: the mode alone
+// says little, and an active window is what the operator needs to see.
+function fallbackHint(fb, mode) {
+  const current = (fb && fb.mode) || mode || "auto";
+  if (current === "force") return "Включён вручную: облако не используется, пока не выберете другой режим.";
+  if (current === "off") return "Выключен: если модель недоступна, колонка сообщит об ошибке.";
+  if (fb && fb.active && fb.until) {
+    const until = new Date(fb.until).toLocaleTimeString();
+    return "Работает сейчас" + (fb.reason ? " (" + fb.reason + ")" : "") + " до " + until + ".";
+  }
+  const mins = Math.round(((fb && fb.window_seconds) || 900) / 60);
+  return "Включится сам на " + mins + " мин после отказа модели: свет и музыка продолжат слушаться.";
+}
+
 function renderSettings() {
   const s = state.info.settings;
   $("#set-prompt").value = s.system_instruction || "";
@@ -980,6 +994,8 @@ function renderSettings() {
   $("#set-voice").value = s.voice || "";
   $("#set-model").value = s.model || "";
   $("#set-wake").value = s.wake_words || "";
+  $("#set-fallback").value = (state.info.fallback && state.info.fallback.mode) || s.fallback || "auto";
+  $("#fallback-hint").textContent = fallbackHint(state.info.fallback, s.fallback);
   $("#set-wake").disabled = !state.info.wake;
   $("#wake-hint").textContent = state.info.wake
     ? "Русские слова ищет Vosk (быстро), остальные (иврит, латиница) ищет Whisper. Пустое поле — слушать только кнопку и штатный детектор колонки."
@@ -1006,6 +1022,7 @@ $("#settings-form").addEventListener("submit", async (e) => {
     voice: $("#set-voice").value,
     model: $("#set-model").value,
     wake_words: $("#set-wake").value,
+    fallback: $("#set-fallback").value,
   };
   const btn = $("button[type=submit]", e.target);
   btn.disabled = true;

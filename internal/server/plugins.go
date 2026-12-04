@@ -89,7 +89,7 @@ func (s *Server) StartPlugins(ctx context.Context) {
 // pluginEvent converts a panel event for plugins.
 func pluginEvent(e Event) (pluginsdk.Event, bool) {
 	switch e.Kind {
-	case EventConnect, EventDisconnect, EventTurn, EventSkill, EventCommand, EventWake:
+	case EventConnect, EventDisconnect, EventTurn, EventSkill, EventCommand, EventWake, EventButton:
 	default:
 		return pluginsdk.Event{}, false
 	}

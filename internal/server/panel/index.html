@@ -196,6 +196,15 @@
             <input id="set-wake" spellcheck="false" placeholder="антон" autocomplete="off">
             <small class="hint" id="wake-hint"></small>
           </label>
+          <label class="field span2" id="fallback-field">
+            <span>Резервный режим <em>— отвечать без облака, когда модель недоступна</em></span>
+            <select id="set-fallback">
+              <option value="auto">авто — включается сам после отказа модели</option>
+              <option value="off">выключен — при отказе колонка скажет об ошибке</option>
+              <option value="force">включён — облако не используется, пока не выключите</option>
+            </select>
+            <small class="hint" id="fallback-hint"></small>
+          </label>
         </div>
 
         <p id="settings-error" class="error" hidden></p>

@@ -32,6 +32,8 @@ const (
 	EventError      EventKind = "error"
 	EventSettings   EventKind = "settings"
 	EventWake       EventKind = "wake"
+	// EventButton is a key gesture of the speaker; Source is "device".
+	EventButton EventKind = "button"
 	// EventAsk is an announcement of the ask API: Model is what was said,
 	// User the answer.
 	EventAsk EventKind = "ask"
@@ -39,8 +41,9 @@ const (
 
 // Source tells who started a turn or a command.
 const (
-	SourceVoice = "voice"
-	SourcePanel = "panel"
+	SourceVoice  = "voice"
+	SourcePanel  = "panel"
+	SourceDevice = "device"
 )
 
 // Event is an entry of the activity history shown in the web panel.

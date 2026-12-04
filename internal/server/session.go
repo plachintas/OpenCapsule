@@ -71,22 +71,27 @@ type deviceSession struct {
 	opened     time.Time     // when ps was opened
 	connecting chan struct{} // closed when a pending connection attempt ends
 	turnID     string
-	inTurn     bool   // user audio is being streamed
-	awaiting   bool   // the user finished speaking, a reply is expected
-	suppress   bool   // the turn was cancelled; drop model output until it completes
-	source     string // who started the current turn, SourceVoice or SourcePanel
-	ending     bool   // conversation.end succeeded; forget the context after this turn
-	output     bool   // the model produced audio, text or a tool call this turn
-	retryText  string // a panel request to resend once if it gets an empty reply
-	turns      int
-	lastTurn   time.Time
-	idle       *time.Timer
-	pending    map[string]chan *models.CommandResult
-	wake       *wake.Stream // spotter stream for the wake word, see runWake
-	wakeState  string
-	wakeKick   chan struct{}
-	alarmKick  chan struct{} // the alarms changed, see runAlarms
-	ask        *pendingAsk   // an announcement being delivered, see ask.go
+	inTurn     bool // user audio is being streamed
+	// fbTurn marks a turn answered locally: the audio is kept for the wake
+	// spotter instead of being streamed to a model, see internal/fallback.
+	fbTurn bool
+	fbPCM  []byte
+
+	awaiting  bool   // the user finished speaking, a reply is expected
+	suppress  bool   // the turn was cancelled; drop model output until it completes
+	source    string // who started the current turn, SourceVoice or SourcePanel
+	ending    bool   // conversation.end succeeded; forget the context after this turn
+	output    bool   // the model produced audio, text or a tool call this turn
+	retryText string // a panel request to resend once if it gets an empty reply
+	turns     int
+	lastTurn  time.Time
+	idle      *time.Timer
+	pending   map[string]chan *models.CommandResult
+	wake      *wake.Stream // spotter stream for the wake word, see runWake
+	wakeState string
+	wakeKick  chan struct{}
+	alarmKick chan struct{} // the alarms changed, see runAlarms
+	ask       *pendingAsk   // an announcement being delivered, see ask.go
 
 	// heard and said accumulate the transcripts of the current turn, which
 	// are logged as one line each when it completes.
@@ -320,11 +325,25 @@ func (d *deviceSession) onMessage(m *models.Message) {
 		d.resolve(m.CommandResult)
 	case models.TypeLog:
 		d.deviceLog(m.Log)
+	case models.TypeButton:
+		d.onButton(m.Button)
 	case models.TypePlugin:
 		d.onPluginMessage(m.Plugin)
 	default:
 		d.log.Warn("unexpected message", "type", m.Type)
 	}
+}
+
+// onButton publishes a key gesture for the plugins: the media queue lives in
+// the music plugin, so "next track" pressed on the speaker must reach it
+// instead of dying in the local stream player.
+func (d *deviceSession) onButton(b *models.Button) {
+	if b == nil || b.Action == "" {
+		return
+	}
+	d.log.Info("button", "action", b.Action)
+	d.srv.events.publish(Event{Kind: EventButton, Session: d.id, Device: d.hello.DeviceID,
+		Source: SourceDevice, Name: b.Action})
 }
 
 // deviceLog prints a record forwarded by the device.
@@ -345,10 +364,14 @@ func (d *deviceSession) onAudio(pcm []byte) {
 		return // the answer to an announcement
 	}
 	d.mu.Lock()
-	ps, in := d.ps, d.inTurn
+	ps, in, fb := d.ps, d.inTurn, d.fbTurn
 	d.mu.Unlock()
 	if !in {
 		d.feedWake(pcm) // idle audio, streamed for the wake word
+		return
+	}
+	if fb {
+		d.appendTurnAudio(pcm)
 		return
 	}
 	if ps == nil {
@@ -396,6 +419,8 @@ func (d *deviceSession) session() (provider.Session, error) {
 			ps, err = nil, d.ctx.Err()
 		}
 		if err == nil {
+			// The model answered: an automatic fallback has done its job.
+			d.srv.fb.Recover()
 			d.ps, d.opened, d.used = ps, time.Now(), false
 			// Arm the idle timer from the moment of the open: a session
 			// warmed up ahead of a turn must not outlive IdleTimeout, or the
@@ -496,6 +521,11 @@ func (d *deviceSession) prewarm() {
 	if d.ctx.Err() != nil {
 		return
 	}
+	// Warming a session nobody will use only burns provider quota: while the
+	// local answers are in charge, there is no session to warm.
+	if d.srv.fb.Active() {
+		return
+	}
 	go func() {
 		if _, err := d.session(); err != nil && d.ctx.Err() == nil {
 			d.log.Warn("prewarm provider session", "err", err)
@@ -593,6 +623,10 @@ func isIdleClose(err error) bool {
 
 func (d *deviceSession) startTurn(turnID string) {
 	d.log.Debug("turn start", "turn", turnID)
+	if st := d.srv.fb.Status(); st.Active {
+		d.beginFallbackTurn(turnID, "fallback "+st.Mode)
+		return
+	}
 	ps, err := d.session()
 	if err == nil {
 		d.mu.Lock()
@@ -609,6 +643,10 @@ func (d *deviceSession) startTurn(turnID string) {
 		d.srv.events.devicesChanged()
 	}
 	if err != nil {
+		if d.srv.fallbackFail(err) {
+			d.beginFallbackTurn(turnID, err.Error())
+			return
+		}
 		d.log.Error("start turn", "err", err)
 		d.mu.Lock()
 		d.inTurn = false
@@ -625,12 +663,18 @@ func (d *deviceSession) endTurn(cancelled bool) {
 	}
 	d.mu.Lock()
 	ps, was := d.ps, d.inTurn
-	d.inTurn = false
+	fb, pcm, turnID := d.fbTurn, d.fbPCM, d.turnID
+	d.inTurn, d.fbTurn, d.fbPCM = false, false, nil
 	d.awaiting = !cancelled
 	if cancelled {
 		d.suppress = true
 	}
 	d.mu.Unlock()
+	if fb {
+		go d.answerLocally(turnID, pcm)
+		d.srv.events.devicesChanged()
+		return
+	}
 	if ps == nil || !was {
 		return
 	}

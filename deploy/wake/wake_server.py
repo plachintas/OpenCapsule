@@ -811,6 +811,42 @@ def feed_all(spotters, pcm, now, emit):
         spotter.feed(pcm, now, emit)
 
 
+class UtteranceDecoder:
+    """Transcribes one recorded utterance with the general Vosk model.
+
+    The fallback path of marusya-server has no cloud model to talk to, so the
+    server sends the captured turn audio here and gets text back. Free decoding
+    (no grammar) is deliberate: a grammar would force noise into the command
+    vocabulary, and the server could no longer tell a real command from
+    "не поняла".
+    """
+
+    def __init__(self, rate):
+        from vosk import KaldiRecognizer
+
+        self.rate = rate
+        self.lock = threading.Lock()
+        self.rec = self._new()
+
+    def _new(self):
+        from vosk import KaldiRecognizer
+
+        rec = KaldiRecognizer(vosk_model(), self.rate)
+        rec.SetWords(True)
+        return rec
+
+    def feed(self, pcm):
+        with self.lock:
+            self.rec.AcceptWaveform(pcm)
+
+    def flush(self):
+        """Returns the text heard so far and starts a new utterance."""
+        with self.lock:
+            res = json.loads(self.rec.FinalResult() or "{}")
+            self.rec = self._new()
+        return (res.get("text") or "").strip()
+
+
 async def handler(ws):
     sleeper.connected()
     try:
@@ -853,11 +889,31 @@ async def serve_speaker(ws):
 
         loop.call_soon_threadsafe(send)
 
+    decoder = None
     try:
         async for msg in ws:
             if isinstance(msg, str):
                 try:
                     cfg = json.loads(msg)
+                except Exception as e:  # noqa: BLE001 - reported to the server
+                    log.exception("configure")
+                    await ws.send(json.dumps({"error": str(e)}))
+                    return
+                if cfg.get("mode") == "decode":
+                    rate = int(cfg.get("sample_rate", 16000))
+                    decoder = await loop.run_in_executor(None, UtteranceDecoder, rate)
+                    log.info("%s: decode mode", peer)
+                    await ws.send(json.dumps({"ready": True, "mode": "decode"}))
+                    continue
+                if cfg.get("flush"):
+                    if decoder is None:
+                        await ws.send(json.dumps({"error": "decode mode is not configured"}))
+                        continue
+                    text = await loop.run_in_executor(feed_pool, decoder.flush)
+                    log.info("%s: decoded %r", peer, text)
+                    await ws.send(json.dumps({"text": text}, ensure_ascii=False))
+                    continue
+                try:
                     keywords = [str(k).strip().lower() for k in cfg.get("keywords", []) if str(k).strip()]
                     rate = int(cfg.get("sample_rate", 16000))
                     spotters, engines, unsupported = await loop.run_in_executor(None, build, keywords, rate)
@@ -870,6 +926,9 @@ async def serve_speaker(ws):
                                          ensure_ascii=False))
                 continue
             now = time.monotonic()
+            if decoder is not None:
+                await loop.run_in_executor(feed_pool, decoder.feed, msg)
+                continue
             await loop.run_in_executor(feed_pool, feed_all, spotters, msg, now, emit)
     finally:
         feed_pool.shutdown(wait=False, cancel_futures=True)

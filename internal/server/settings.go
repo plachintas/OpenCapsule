@@ -25,6 +25,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/yawaflua/marusya-gemini/internal/fallback"
 	"github.com/yawaflua/marusya-gemini/internal/provider"
 	"github.com/yawaflua/marusya-gemini/internal/wake"
 )
@@ -45,6 +46,9 @@ type Settings struct {
 	Voice string `json:"voice,omitempty"`
 	// WakeWords is a comma separated list of keywords spotted on the server.
 	WakeWords string `json:"wake_words,omitempty"`
+	// Fallback answers turns locally when the model backend is unavailable:
+	// off, auto (for a while after a failure) or force.
+	Fallback string `json:"fallback,omitempty"`
 }
 
 var (
@@ -75,6 +79,15 @@ func (s *Settings) validate(tunable bool) error {
 		return err
 	}
 	s.WakeWords = strings.Join(kws, ", ")
+	s.Fallback = strings.TrimSpace(strings.ToLower(s.Fallback))
+	if s.Fallback == "" {
+		s.Fallback = fallback.ModeAuto
+	}
+	switch s.Fallback {
+	case fallback.ModeOff, fallback.ModeAuto, fallback.ModeForce:
+	default:
+		return fmt.Errorf("резервный режим бывает off, auto или force, а не %q", s.Fallback)
+	}
 
 	if utf8.RuneCountInString(s.SystemInstruction) > maxInstruction {
 		return fmt.Errorf("системный промпт длиннее %d символов", maxInstruction)
@@ -129,6 +142,9 @@ func (s Settings) overrides(def Settings) Settings {
 	if s.Voice != def.Voice {
 		o.Voice = s.Voice
 	}
+	if s.Fallback != def.Fallback {
+		o.Fallback = s.Fallback
+	}
 	if s.WakeWords != def.WakeWords {
 		o.WakeWords = s.WakeWords
 	}
@@ -147,6 +163,7 @@ func applyOverrides(def, o Settings) Settings {
 		{&s.Model, &o.Model},
 		{&s.Voice, &o.Voice},
 		{&s.WakeWords, &o.WakeWords},
+		{&s.Fallback, &o.Fallback},
 	} {
 		if *f.src != "" {
 			*f.dst = *f.src
@@ -164,9 +181,13 @@ func (c *Config) defaultSettings() Settings {
 		DefaultLocation:   c.DefaultLocation,
 		DefaultTimeZone:   c.DefaultTimeZone,
 		WakeWords:         c.WakeWords,
+		Fallback:          c.FallbackMode,
 	}
 	if kws, err := wake.ParseKeywords(s.WakeWords); err == nil {
 		s.WakeWords = strings.Join(kws, ", ")
+	}
+	if s.Fallback == "" {
+		s.Fallback = fallback.ModeAuto
 	}
 	if t, ok := provider.AsTuner(c.Provider); ok {
 		tn := t.Tuning()
@@ -242,6 +263,9 @@ func (s *Server) UpdateSettings(n Settings) (Settings, error) {
 	s.smu.Lock()
 	s.settings = n
 	s.smu.Unlock()
+	if err := s.fb.SetMode(n.Fallback); err != nil {
+		s.cfg.Logger.Warn("fallback: bad mode", "mode", n.Fallback, "err", err)
+	}
 	if tunable {
 		tuner.Tune(provider.Tuning{Model: n.Model, Voice: n.Voice})
 		if s.cfg.Providers != nil {

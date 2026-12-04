@@ -42,6 +42,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"github.com/yawaflua/marusya-gemini/internal/config"
+	"github.com/yawaflua/marusya-gemini/internal/fallback"
 	"github.com/yawaflua/marusya-gemini/internal/logging"
 	"github.com/yawaflua/marusya-gemini/internal/media/ytdlp"
 	"github.com/yawaflua/marusya-gemini/internal/netproxy"
@@ -70,11 +71,17 @@ import (
 var version = "dev"
 
 var (
-	listen     = flag.String("listen", config.Env("MARUSYA_LISTEN", ":8080"), "HTTP listen address.")
-	tlsCert    = flag.String("tls_cert", "", "TLS certificate file. Enables HTTPS/WSS together with -tls_key.")
-	tlsKey     = flag.String("tls_key", "", "TLS private key file.")
-	authToken  = flag.String("auth_token", config.Env("MARUSYA_AUTH_TOKEN", ""), "Bearer token devices must present. Empty disables auth.")
-	panelPass  = flag.String("panel_password", config.Env("MARUSYA_PANEL_PASSWORD", ""), "Password of the web panel at /panel/. Empty disables the panel.")
+	listen       = flag.String("listen", config.Env("MARUSYA_LISTEN", ":8080"), "HTTP listen address.")
+	tlsCert      = flag.String("tls_cert", "", "TLS certificate file. Enables HTTPS/WSS together with -tls_key.")
+	tlsKey       = flag.String("tls_key", "", "TLS private key file.")
+	authToken    = flag.String("auth_token", config.Env("MARUSYA_AUTH_TOKEN", ""), "Bearer token devices must present. Empty disables auth.")
+	panelPass    = flag.String("panel_password", config.Env("MARUSYA_PANEL_PASSWORD", ""), "Password of the web panel at /panel/. Empty disables the panel.")
+	fallbackMode = flag.String("fallback", config.Env("MARUSYA_FALLBACK", "auto"),
+		"How turns are answered when the model is unavailable: off, auto (for a while after a failure) or force.")
+	fallbackDir = flag.String("fallback_dir", config.Env("MARUSYA_FALLBACK_DIR", ""),
+		"Directory with the pre-rendered local replies (16-bit mono PCM, named after the phrase). Empty disables them.")
+	fallbackWindow = flag.Duration("fallback_window", config.EnvDuration("MARUSYA_FALLBACK_WINDOW", fallback.DefaultWindow),
+		"How long an automatic local answer lasts after a provider failure.")
 	wakeURL    = flag.String("wake_url", config.Env("MARUSYA_WAKE_URL", ""), "WebSocket URL of the wake word spotter (deploy/wake), e.g. ws://marusya-wake:2700. Empty leaves the wake word to the speakers.")
 	wakeWords  = flag.String("wake_words", config.Env("MARUSYA_WAKE_WORDS", ""), `Comma separated wake words spotted on the server, e.g. "антон, אנטון". Changeable in the web panel.`)
 	haURL      = flag.String("ha_url", config.Env("MARUSYA_HA_URL", ""), "Home Assistant URL, e.g. http://homeassistant.local:8123: enables the home_find and home_control skills.")
@@ -273,6 +280,9 @@ func run() error {
 		ServerVAD:         *vadMode == "server",
 		PanelPassword:     *panelPass,
 		WakeURL:           *wakeURL,
+		FallbackDir:       *fallbackDir,
+		FallbackMode:      *fallbackMode,
+		FallbackWindow:    *fallbackWindow,
 		WakeWords:         *wakeWords,
 		SettingsFile:      *settings,
 		Resume:            *resume,

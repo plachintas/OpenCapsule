@@ -33,6 +33,7 @@ import (
 	"time"
 
 	"github.com/yawaflua/marusya-gemini/internal/alarms"
+	"github.com/yawaflua/marusya-gemini/internal/fallback"
 	"github.com/yawaflua/marusya-gemini/internal/media"
 	"github.com/yawaflua/marusya-gemini/internal/plugin"
 	"github.com/yawaflua/marusya-gemini/internal/provider"
@@ -112,6 +113,16 @@ type Config struct {
 	// WakeURL is the WebSocket URL of the wake word spotter (deploy/wake).
 	// Empty leaves wake word detection to the devices.
 	WakeURL string
+	// FallbackDir holds the pre-rendered local replies: 16-bit mono PCM named
+	// after the phrase, at the provider's output rate. Empty disables the
+	// local answers, and a failed turn is reported to the device instead.
+	FallbackDir string
+	// FallbackMode is the initial mode of the local answers: off, auto (the
+	// default) or force.
+	FallbackMode string
+	// FallbackWindow is how long an automatic activation lasts after a
+	// provider failure.
+	FallbackWindow time.Duration
 	// WakeWords is a comma separated list of wake words spotted on the
 	// server, e.g. "антон, אנטון". Changeable in the web panel.
 	WakeWords string
@@ -194,6 +205,10 @@ type Server struct {
 	logins      spotifyLogins // Spotify sign-ins started from the panel
 	agentHashes fileHashes    // of the agent binaries, see handleAgent
 
+	// fb decides whether a turn is answered locally, see internal/fallback.
+	fb    *fallback.State
+	voice *fallback.Voice
+
 	spmu         sync.Mutex
 	spotifyEnv   spotifyCreds // as started, see handleResetSpotify
 	spotifyPanel bool         // the credentials were set in the panel
@@ -218,6 +233,12 @@ func New(cfg Config) *Server {
 			s.profiles = ps
 		}
 	}
+	fb, err := fallback.NewState(cfg.FallbackMode, cfg.FallbackWindow)
+	if err != nil {
+		cfg.Logger.Error("fallback disabled", "err", err)
+		fb, _ = fallback.NewState(fallback.ModeOff, cfg.FallbackWindow)
+	}
+	s.fb, s.voice = fb, fallback.NewVoice(cfg.FallbackDir)
 	store, err := alarms.Open(cfg.AlarmsFile)
 	if err != nil {
 		cfg.Logger.Error("load alarms", "err", err)

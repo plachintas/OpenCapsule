@@ -30,6 +30,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/yawaflua/marusya-gemini/internal/alarms"
+	"github.com/yawaflua/marusya-gemini/internal/fallback"
 	"github.com/yawaflua/marusya-gemini/internal/models"
 	"github.com/yawaflua/marusya-gemini/internal/provider"
 	"github.com/yawaflua/marusya-gemini/internal/speech/geminispeech"
@@ -262,6 +263,8 @@ type panelState struct {
 	History  []Event      `json:"history"`
 	// Profiles are the per-speaker settings, by device ID.
 	Profiles map[string]Profile `json:"profiles"`
+	// Fallback is the state of the local answers, see internal/fallback.
+	Fallback fallback.Status `json:"fallback"`
 }
 
 type panelTool struct {
@@ -286,6 +289,7 @@ func (s *Server) handleState(w http.ResponseWriter, _ *http.Request) {
 		Wake:     s.cfg.WakeURL != "",
 		Install:  s.cfg.AgentDir != "",
 		Spotify:  s.spotifyInfo(),
+		Fallback: s.fb.Status(),
 		Settings: s.Settings(),
 		Defaults: s.defaults,
 		Voices:   panelVoices(s.cfg.Provider),
