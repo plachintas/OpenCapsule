@@ -332,12 +332,16 @@ type Voice struct {
 	dir   string
 	mu    sync.Mutex
 	cache map[string][]byte
+	// stamp is the modification time the cached audio was read at: phrases
+	// get re-rendered with another voice, and a long-lived server must pick
+	// the new file up without a restart.
+	stamp map[string]time.Time
 }
 
 // NewVoice returns a voice reading from dir. A missing dir is not an error:
 // the fallback then answers silently, which still keeps the house working.
 func NewVoice(dir string) *Voice {
-	return &Voice{dir: dir, cache: map[string][]byte{}}
+	return &Voice{dir: dir, cache: map[string][]byte{}, stamp: map[string]time.Time{}}
 }
 
 // Has reports whether a phrase exists.
@@ -355,16 +359,21 @@ func (v *Voice) PCM(key string) ([]byte, error) {
 	if strings.ContainsAny(key, "./\\") {
 		return nil, fmt.Errorf("fallback: bad phrase %q", key)
 	}
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	if pcm, ok := v.cache[key]; ok {
-		return pcm, nil
-	}
-	pcm, err := os.ReadFile(filepath.Join(v.dir, key+".pcm"))
+	path := filepath.Join(v.dir, key+".pcm")
+	info, err := os.Stat(path)
 	if err != nil {
 		return nil, err
 	}
-	v.cache[key] = pcm
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if pcm, ok := v.cache[key]; ok && v.stamp[key].Equal(info.ModTime()) {
+		return pcm, nil
+	}
+	pcm, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("fallback: read %s: %w", path, err)
+	}
+	v.cache[key], v.stamp[key] = pcm, info.ModTime()
 	return pcm, nil
 }
 
