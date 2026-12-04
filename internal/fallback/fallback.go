@@ -292,6 +292,12 @@ func Parse(text string) Command {
 		cmd.Kind, cmd.Delta = KindVolume, -10
 		return cmd
 	}
+	// A phrase like "turn off everything in the nursery" names no device: the
+	// plugin handles the room, the phrase only has to reach it.
+	if (has("все") || has("весь") || has("всю")) && (has("выключ") || has("включ") || has("погаси")) {
+		cmd.Kind = KindHome
+		return cmd
+	}
 	for _, w := range words {
 		for _, t := range targets {
 			if w == t || strings.HasPrefix(w, t) {

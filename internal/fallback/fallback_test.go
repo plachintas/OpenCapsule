@@ -41,6 +41,9 @@ func TestParse(t *testing.T) {
 		{"который час", KindTime, "", 0},
 		{"вернись в обычный режим", KindRetry, "", 0},
 		{"попробуй облако", KindRetry, "", 0},
+		{"выключи всё в спальне", KindHome, "", 0},
+		{"включи весь свет", KindHome, "", 0},
+		{"ярче", KindHome, "", 0},
 		{"расскажи анекдот", KindUnknown, "", 0},
 		{"", KindUnknown, "", 0},
 	}
