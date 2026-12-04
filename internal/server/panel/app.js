@@ -1009,6 +1009,13 @@ function renderSettings() {
     : "Изменения действуют до перезапуска сервера. Чтобы они сохранялись, задайте MARUSYA_SETTINGS_FILE.";
 }
 
+// The fallback switch lives on the speakers tab and applies right away: the
+// settings form carries the only value it changes, so submitting that form
+// keeps validation and the "saved" notice in one place.
+$("#set-fallback").addEventListener("change", () => {
+  $("#settings-form").requestSubmit();
+});
+
 $("#settings-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const err = $("#settings-error");

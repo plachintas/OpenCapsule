@@ -60,6 +60,20 @@
     <!-- Devices -->
     <section id="tab-devices" class="tabpane">
       <div class="server-line muted" id="server-line"></div>
+      <div class="card fallback-card" id="fallback-card">
+        <div class="fallback-text">
+          <h2>Резервный режим</h2>
+          <small class="hint" id="fallback-hint"></small>
+        </div>
+        <label class="field fallback-field">
+          <span>Когда модель недоступна</span>
+          <select id="set-fallback">
+            <option value="auto">авто — сам после отказа модели</option>
+            <option value="off">выключен — колонка сообщит об ошибке</option>
+            <option value="force">включён — облако не используется</option>
+          </select>
+        </label>
+      </div>
       <div class="devices-layout">
         <aside class="device-list" id="device-list"></aside>
         <div class="device-detail" id="device-detail"></div>
@@ -195,15 +209,6 @@
             <span>Ключевые слова <em>— через запятую, можно на иврите: «антон, אנטון»</em></span>
             <input id="set-wake" spellcheck="false" placeholder="антон" autocomplete="off">
             <small class="hint" id="wake-hint"></small>
-          </label>
-          <label class="field span2" id="fallback-field">
-            <span>Резервный режим <em>— отвечать без облака, когда модель недоступна</em></span>
-            <select id="set-fallback">
-              <option value="auto">авто — включается сам после отказа модели</option>
-              <option value="off">выключен — при отказе колонка скажет об ошибке</option>
-              <option value="force">включён — облако не используется, пока не выключите</option>
-            </select>
-            <small class="hint" id="fallback-hint"></small>
           </label>
         </div>
 

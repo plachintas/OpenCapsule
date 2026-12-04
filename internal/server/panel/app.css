@@ -465,3 +465,12 @@ body:not(.tunable) .tunable { display: none; }
 .catalog-speakers { flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 6px; }
 .catalog-speaker { gap: 6px; align-items: center; }
 .badge[title] { cursor: help; }
+
+/* Fallback: answering without a model, shown above the device list */
+.fallback-card {
+  display: flex; align-items: flex-end; justify-content: space-between;
+  gap: 16px; flex-wrap: wrap; margin-bottom: 16px;
+}
+.fallback-card h2 { font-size: 16px; margin: 0 0 4px; }
+.fallback-card .fallback-field { margin: 0; min-width: 260px; }
+.fallback-card .hint { max-width: 46ch; }
