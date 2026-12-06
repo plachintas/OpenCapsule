@@ -221,7 +221,7 @@ func showsClock(p interface{ all() []string }) bool {
 }
 
 func TestAmbient(t *testing.T) {
-	for lux, want := range map[float64]int{0: 1, 0.2: 1, 10: 41, 100: 70, 5000: 100} {
+	for lux, want := range map[float64]int{0: 1, 0.05: 1, 0.2: 12, 10: 41, 100: 70, 5000: 100} {
 		if got := BrightnessFor(lux); got != want {
 			t.Errorf("BrightnessFor(%v) = %d, want %d", lux, got, want)
 		}
@@ -238,7 +238,7 @@ func TestAmbient(t *testing.T) {
 		t.Errorf("dark: no sleeping face in %v", p.all())
 	}
 	// Brightness follows the light once two readings in a row agree on it.
-	f.SetAmbient(0.2) // same mode, no restart, same brightness bucket
+	f.SetAmbient(0.05) // same mode, no restart, same brightness bucket
 	time.Sleep(20 * time.Millisecond)
 	f.SetAmbient(200)
 	time.Sleep(20 * time.Millisecond)
@@ -275,9 +275,9 @@ func TestBrightnessNoise(t *testing.T) {
 	}
 
 	// A lone dark sample, and a flicker that comes back at once, change nothing.
-	read(0.1)
+	read(0.05)
 	read(200)
-	read(0.1)
+	read(0.05)
 	read(200)
 	p.mu.Lock()
 	got = slices.Clone(p.pct)
@@ -287,8 +287,8 @@ func TestBrightnessNoise(t *testing.T) {
 	}
 
 	// Two readings that agree do move it.
-	read(0.1)
-	read(0.1)
+	read(0.05)
+	read(0.05)
 	p.mu.Lock()
 	got = slices.Clone(p.pct)
 	p.mu.Unlock()

@@ -42,8 +42,8 @@ type Dimmer interface {
 // sensor high-gain reading of a dim room is a fraction of a lux, and a speaker
 // that falls asleep at one lux sleeps through a lit evening.
 const (
-	darkBelow  = 0.4
-	lightAbove = 1.2
+	darkBelow  = 0.1
+	lightAbove = 0.3
 )
 
 // darkBrightness is the panel's step in a dark room: 1 % (about 3 of 255), the
