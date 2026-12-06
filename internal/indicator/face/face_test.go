@@ -221,7 +221,7 @@ func showsClock(p interface{ all() []string }) bool {
 }
 
 func TestAmbient(t *testing.T) {
-	for lux, want := range map[float64]int{0: 1, 0.5: 1, 10: 41, 100: 70, 5000: 100} {
+	for lux, want := range map[float64]int{0: 1, 0.2: 1, 10: 41, 100: 70, 5000: 100} {
 		if got := BrightnessFor(lux); got != want {
 			t.Errorf("BrightnessFor(%v) = %d, want %d", lux, got, want)
 		}
@@ -237,7 +237,11 @@ func TestAmbient(t *testing.T) {
 	if !slices.Contains(p.all(), "40000040/true") {
 		t.Errorf("dark: no sleeping face in %v", p.all())
 	}
+	// Brightness follows the light once two readings in a row agree on it.
 	f.SetAmbient(0.2) // same mode, no restart, same brightness bucket
+	time.Sleep(20 * time.Millisecond)
+	f.SetAmbient(200)
+	time.Sleep(20 * time.Millisecond)
 	f.SetAmbient(200)
 	time.Sleep(50 * time.Millisecond)
 	if !showsClock(&p.fakePanel) {
@@ -250,12 +254,57 @@ func TestAmbient(t *testing.T) {
 	}
 }
 
+// TestBrightnessNoise pins the reason for the second confirmation: the sensor
+// reads one count in a dark room, so a single reading can mean a doubling of
+// the light, and acting on it made the clock jump between steps.
+func TestBrightnessNoise(t *testing.T) {
+	p := &dimPanel{}
+	f := newFace(p, nil, time.Second)
+	defer f.Close()
+	read := func(lux float64) {
+		f.SetAmbient(lux)
+		time.Sleep(25 * time.Millisecond)
+	}
+	read(200)
+	read(200)
+	p.mu.Lock()
+	got := slices.Clone(p.pct)
+	p.mu.Unlock()
+	if want := []int{79}; !slices.Equal(got, want) {
+		t.Fatalf("after two bright readings brightness = %v, want %v", got, want)
+	}
+
+	// A lone dark sample, and a flicker that comes back at once, change nothing.
+	read(0.1)
+	read(200)
+	read(0.1)
+	read(200)
+	p.mu.Lock()
+	got = slices.Clone(p.pct)
+	p.mu.Unlock()
+	if len(got) != 1 {
+		t.Errorf("brightness followed sensor noise: %v", got)
+	}
+
+	// Two readings that agree do move it.
+	read(0.1)
+	read(0.1)
+	p.mu.Lock()
+	got = slices.Clone(p.pct)
+	p.mu.Unlock()
+	if want := []int{79, 1}; !slices.Equal(got, want) {
+		t.Errorf("after a stable dark reading brightness = %v, want %v", got, want)
+	}
+}
+
 func TestOverride(t *testing.T) {
 	p := &dimPanel{}
 	f := newFace(p, nil, time.Second)
 	defer f.Close()
 	wait := func() { time.Sleep(40 * time.Millisecond) }
 	f.SetAmbient(200)
+	wait()
+	f.SetAmbient(200) // two readings agree, so the sensor brightness is applied
 	wait()
 
 	if _, err := f.Override(models.DisplayRequest{Mode: "text", Text: "Привет"}); err == nil {

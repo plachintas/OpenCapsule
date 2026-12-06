@@ -17,6 +17,7 @@ package light
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -40,5 +41,63 @@ func TestLux(t *testing.T) {
 	}
 	if s.Name() != "bh1730" {
 		t.Errorf("Name() = %q", s.Name())
+	}
+}
+
+// TestAutoGain pins the reason for the range switch: at the lowest gain a dark
+// room sits on the first count, and one count of noise reads as a doubling of
+// the light.
+func TestAutoGain(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, v string) {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(v+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gain := func() string {
+		b, err := os.ReadFile(filepath.Join(dir, "hardwaregain"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.TrimSpace(string(b))
+	}
+	write("in_illuminance_input", "1.29")
+	write("hardwaregain", "1")
+	write("in_intensity_clear_raw", "1")
+	s := Open(dir)
+	if got, err := s.Lux(); err != nil || got != 1.29 {
+		t.Fatalf("Lux() = %v, %v; want 1.29", got, err)
+	}
+	if got := gain(); got != "64" {
+		t.Errorf("gain in the dark = %s, want 64", got)
+	}
+
+	// The same switch in daylight goes the other way round.
+	write("hardwaregain", "64")
+	write("in_intensity_clear_raw", "60000")
+	if _, err := s.Lux(); err != nil {
+		t.Fatal(err)
+	}
+	if got := gain(); got != "1" {
+		t.Errorf("gain in the light = %s, want 1", got)
+	}
+
+	// A room in the middle keeps the gain it has.
+	write("hardwaregain", "1")
+	write("in_intensity_clear_raw", "500")
+	if _, err := s.Lux(); err != nil {
+		t.Fatal(err)
+	}
+	if got := gain(); got != "1" {
+		t.Errorf("gain in a lit room = %s, want 1", got)
+	}
+
+	// A sensor without a gain control is read as it is.
+	plain := t.TempDir()
+	if err := os.WriteFile(filepath.Join(plain, "in_illuminance_input"), []byte("42\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := Open(plain).Lux(); err != nil || got != 42 {
+		t.Errorf("plain sensor: Lux() = %v, %v; want 42", got, err)
 	}
 }

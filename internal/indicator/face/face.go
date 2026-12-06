@@ -38,10 +38,12 @@ type Dimmer interface {
 	SetBrightness(pct int) error
 }
 
-// Ambient light thresholds, lux, with hysteresis.
+// Ambient light thresholds, lux, with hysteresis. They are low on purpose: the
+// sensor high-gain reading of a dim room is a fraction of a lux, and a speaker
+// that falls asleep at one lux sleeps through a lit evening.
 const (
-	darkBelow  = 1.0
-	lightAbove = 3.0
+	darkBelow  = 0.4
+	lightAbove = 1.2
 )
 
 // darkBrightness is the panel's step in a dark room: 1 % (about 3 of 255), the
@@ -56,6 +58,15 @@ func BrightnessFor(lux float64) int {
 	}
 	return int(max(darkBrightness, min(100, 10+30*math.Log10(max(0, lux)+1))))
 }
+
+// brightnessConfirm is how many consecutive ambient readings must agree before
+// the display brightness changes. One count of sensor noise must not make the
+// clock jump, and the readings arrive every couple of seconds.
+const brightnessConfirm = 2
+
+// brightnessStep is the smallest change worth a write to the panel: below it
+// the difference is invisible.
+const brightnessStep = 5
 
 // errorHold is how long the sad face stays after an error.
 const errorHold = 2 * time.Second
@@ -100,9 +111,13 @@ type Face struct {
 	manual     *override
 	lux        float64
 	luxSeen    bool
-	asleep     atomic.Bool
-	hold       []Frame // face of a just-changed state, see holdFace
-	holdUntil  time.Time
+	// pend is the brightness the latest reading asks for and pendCount how
+	// many readings in a row asked for it; see setBrightness.
+	pend      int
+	pendCount int
+	asleep    atomic.Bool
+	hold      []Frame // face of a just-changed state, see holdFace
+	holdUntil time.Time
 
 	now       func() time.Time
 	errorHold time.Duration
@@ -240,14 +255,30 @@ func (f *Face) ambient(lux float64) {
 	if f.dark != was {
 		f.log.Info("face: ambient light changed", "lux", lux, "asleep", f.dark)
 	}
-	d, ok := f.r.(Dimmer)
-	if !ok || f.brightness < 0 || (f.manual != nil && f.manual.brightness > 0) {
+	if _, ok := f.r.(Dimmer); !ok || f.brightness < 0 || (f.manual != nil && f.manual.brightness > 0) {
 		return
 	}
-	pct := BrightnessFor(lux)
-	if f.brightness != 0 && abs(pct-f.brightness) < 5 {
+	f.setBrightness(BrightnessFor(lux))
+}
+
+// setBrightness asks the panel for pct once the light has asked for it for a
+// couple of readings in a row. The sensor is coarse in the dark — a single
+// count can mean a doubling of the light — so acting on one reading makes the
+// clock jump between steps.
+func (f *Face) setBrightness(pct int) {
+	if f.brightness != 0 && abs(pct-f.brightness) < brightnessStep {
+		f.pend, f.pendCount = 0, 0
 		return
 	}
+	if pct != f.pend {
+		f.pend, f.pendCount = pct, 1
+	} else {
+		f.pendCount++
+	}
+	if f.pendCount < brightnessConfirm {
+		return
+	}
+	d := f.r.(Dimmer)
 	if err := d.SetBrightness(pct); err != nil {
 		if f.brightness == 0 {
 			f.log.Info("face: display brightness is not adjustable", "err", err)
@@ -255,6 +286,7 @@ func (f *Face) ambient(lux float64) {
 		f.brightness = -1 // do not retry on every reading
 		return
 	}
+	f.pend, f.pendCount = 0, 0
 	f.brightness = pct
 }
 

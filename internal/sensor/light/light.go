@@ -61,8 +61,51 @@ func (s *Sensor) supported() bool {
 	return s.read("in_illuminance_input") != "" || s.read("in_illuminance_raw") != ""
 }
 
-// Lux returns the current illuminance.
+// Auto-gain: the raw channel is 16 bits wide, which covers neither a dim room
+// nor a sunny one, and at the lowest gain a dark room sits on the first count
+// or two — one count of noise then reads as a doubling of the light and makes
+// anything driven by the reading jump. The sensor is switched to a higher gain
+// in the dark and back in the light; the driver recomputes lux for the gain, so
+// Lux keeps returning lux.
+const (
+	gainDark  = 64 // a dim room: about 1/64 lux per count
+	gainLight = 1
+	// dimBelow is the clear-channel count that switches the higher gain in:
+	// at gain 1 it reads about 14 lux, the upper end of a dim room.
+	dimBelow = 32
+	// brightAbove is the count at which gain 64 is one step from clipping.
+	brightAbove = 40000
+)
+
+// autoGain switches the gain for the next reading. Sensors without the gain
+// attribute or without a raw channel keep whatever they have.
+func (s *Sensor) autoGain() {
+	cur, err := strconv.Atoi(s.read("hardwaregain"))
+	if err != nil {
+		return
+	}
+	raw, err := strconv.Atoi(s.read("in_intensity_clear_raw"))
+	if err != nil {
+		return
+	}
+	var want int
+	switch {
+	case raw < dimBelow && cur < gainDark:
+		want = gainDark
+	case raw > brightAbove && cur > gainLight:
+		want = gainLight
+	default:
+		return
+	}
+	// A sensor that refuses the new gain keeps the current one: the reading is
+	// still valid, just coarser, so there is nothing to report to the caller.
+	_ = os.WriteFile(filepath.Join(s.dir, "hardwaregain"), []byte(strconv.Itoa(want)), 0o644)
+}
+
+// Lux returns the current illuminance. The gain is adjusted after the reading,
+// so a sensor that just changed range reports the next reading in the new one.
 func (s *Sensor) Lux() (float64, error) {
+	defer s.autoGain()
 	if v := s.read("in_illuminance_input"); v != "" {
 		return strconv.ParseFloat(v, 64)
 	}
