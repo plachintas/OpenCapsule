@@ -253,7 +253,6 @@ class VoskSpotter:
         self.max_bytes = int(rate * self.BUFFER) * 2
         self.buf_lock = threading.Lock()
         self.verify_lock = threading.Lock()
-        self.verifying = False
         self.mute_until = 0.0  # audio time; suppresses repeats of one phrase
         self.near_at = 0.0  # audio time of the last near-miss line
         self.near_text = ""
@@ -303,13 +302,21 @@ class VoskSpotter:
                      f"{kw!r}" if kw else "no keyword", text[:60])
             # A sure model is the verdict: the decoders are slow and only add
             # a second of delay to a word it already knows.
-            if (emit is not None and at is not None and kw == SHADOW_WORD
-                    and SHADOW_ACCEPT and score >= SHADOW_ACCEPT):
+            sure = (emit is not None and at is not None and kw == SHADOW_WORD
+                    and SHADOW_ACCEPT and score >= SHADOW_ACCEPT)
+            if sure:
                 # The model alone fires at 0.99 on ordinary speech ("мороженое",
                 # "в моем случае"), so a sure score is not a verdict: the free
                 # decoder of the same audio has to agree. Costs a few hundred
                 # milliseconds, and removes half the false wakes.
-                heard, conf, ok = spotter.free_heard(pcm)
+                #
+                # Decode the tail of the buffer, not all two seconds: the word
+                # is there, and half the audio halves the cost on the Pi. A
+                # pause here would lose the race against the grammar path,
+                # which then takes the wake and costs twice the latency.
+                with spotter.buf_lock:
+                    tail = b"".join(spotter.buf)[-int(spotter.rate * 1.4) * 2:]
+                heard, conf, ok = spotter.free_heard(tail)
                 if not ok:
                     log.info("shadow %s: %.2f dropped, the room said %r (conf %.2f)",
                              sh.name, score, heard[:60], conf)
@@ -324,6 +331,14 @@ class VoskSpotter:
                     log.info("shadow %s: %.2f, confirmed by the free decode (%r, conf %.2f)",
                              sh.name, score, heard[:40], conf)
                     emit(kw, "shadow", round(score, 2), at)
+                else:
+                    log.info("shadow %s: %.2f, confirmed but inside the pause after a wake",
+                             sh.name, score)
+                return
+            # The model was not sure: the grammar verification gets the last
+            # word. Nobody decodes twice — a sure score already got its decode.
+            if not sure and emit is not None and at is not None and kw:
+                vosk_pool.submit(spotter._verify, kw, at, emit)
         except Exception:  # noqa: BLE001 - a diagnostic must never break the stream
             log.exception("shadow score")
 
@@ -458,28 +473,20 @@ class VoskSpotter:
                          "/".join(f"{c:.2f}" for c in confs))
         except Exception:  # noqa: BLE001 - never kill the stream
             log.exception("vosk verify")
-        finally:
-            with self.verify_lock:
-                self.verifying = False
 
     def _submit(self, kw, at, emit, text=""):
         with self.verify_lock:
-            busy = self.verifying
             muted = at < self.mute_until
-            if not busy and not muted:
-                self.verifying = True
-        # Every candidate that is not suppressed by the post-wake cooldown gets
-        # scored, also the ones that wait for a verification in flight: the
-        # point is the statistics, not the pipeline.
         if muted:
             return
         # The model decides on its own, in its own thread pool: no waiting on
         # Kaldi, and a candidate that arrives while a decode runs still counts.
         # 0.35 s is enough for the tail of «маруся» to land in the buffer.
+        # One decision path, in order: the model scores, the free decode
+        # confirms, and only a candidate the model was not sure about goes to
+        # the grammar verification. Running both in parallel made them race
+        # for one wake and doubled the decodes on a Pi that is already busy.
         self._shadow(text, kw, delay=0.35, emit=emit, at=at)
-        if busy:
-            return
-        vosk_pool.submit(self._verify, kw, at, emit)
 
     def feed(self, pcm, now, emit):
         self._remember(pcm)
