@@ -305,6 +305,15 @@ class VoskSpotter:
             # a second of delay to a word it already knows.
             if (emit is not None and at is not None and kw == SHADOW_WORD
                     and SHADOW_ACCEPT and score >= SHADOW_ACCEPT):
+                # The model alone fires at 0.99 on ordinary speech ("мороженое",
+                # "в моем случае"), so a sure score is not a verdict: the free
+                # decoder of the same audio has to agree. Costs a few hundred
+                # milliseconds, and removes half the false wakes.
+                heard, conf, ok = spotter.free_heard(pcm)
+                if not ok:
+                    log.info("shadow %s: %.2f dropped, the room said %r (conf %.2f)",
+                             sh.name, score, heard[:60], conf)
+                    return
                 with spotter.verify_lock:
                     fire = at >= spotter.mute_until
                     if fire:
@@ -312,21 +321,18 @@ class VoskSpotter:
                         # Reset; one wake per phrase is enough.
                         spotter.mute_until = at + WAKE_MUTE
                 if fire:
-                    log.info("shadow %s: %.2f, taking the word without waiting for Vosk",
-                             sh.name, score)
-                    # A false wake leaves nothing to diagnose once the model is
-                    # trusted blindly: keep a free decode of the same audio as
-                    # context, in the background so the wake stays fast.
-                    vosk_pool.submit(spotter._context_decode, pcm, at)
+                    log.info("shadow %s: %.2f, confirmed by the free decode (%r, conf %.2f)",
+                             sh.name, score, heard[:40], conf)
                     emit(kw, "shadow", round(score, 2), at)
         except Exception:  # noqa: BLE001 - a diagnostic must never break the stream
             log.exception("shadow score")
 
-    def _context_decode(self, pcm, at):
-        """Logs what a free decode of the accepted wake heard.
+    def free_heard(self, pcm):
+        """Свободное распознавание того же аудио: (текст, лучшая уверенность, слышно ли слово).
 
-        A false activation is otherwise unattributable: the score says the
-        model fired, not what the room said."""
+        Грамматика заставляет Vosk подгонять любую речь под ключевые слова,
+        поэтому решение принимает свободный декод: он либо слышит «марусю» (или
+        короткий вариант), либо нет."""
         try:
             from vosk import KaldiRecognizer
 
@@ -334,11 +340,28 @@ class VoskSpotter:
             rec.SetWords(True)
             rec.AcceptWaveform(pcm)
             res = json.loads(rec.FinalResult()).get("result", [])
-            text = " ".join(w["word"] for w in res if w.get("conf", 0) >= VOSK_MIN_CONF)
-            conf = max((w.get("conf", 0.0) for w in res), default=0.0)
-            log.info("wake context: free decode heard %r (best conf %.2f)", text[:80], conf)
-        except Exception:  # noqa: BLE001 - a diagnostic must never break the stream
-            log.exception("wake context")
+        except Exception:  # noqa: BLE001 - диагностика не должна ронять поток
+            log.exception("free decode")
+            return "", 0.0, False
+        tokens, confs = [], []
+        for w in res:
+            for t in normalize(w["word"]):
+                tokens.append(t)
+                confs.append(w.get("conf", 0.0))
+        text = " ".join(w["word"] for w in res)
+        forms = list(self.norm)
+        for k in self.keywords:
+            forms.extend(self.alias_norm.get(k, []))
+        best = 0.0
+        for toks in forms:
+            n = len(toks)
+            for size in (n - 1, n, n + 1):
+                if size < 1:
+                    continue
+                for i in range(len(tokens) - size + 1):
+                    if tokens[i:i + size] == toks:
+                        best = max(best, min(confs[i:i + size]))
+        return text, best, best >= VOSK_MIN_CONF
 
     def _near_check(self, at):
         """Queues a free decode of the utterance that had no keyword in it.
