@@ -297,6 +297,48 @@ func TestBrightnessNoise(t *testing.T) {
 	}
 }
 
+// panelBrightness returns the brightness values the panel was asked for.
+func panelBrightness(p *dimPanel) []int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.pct)
+}
+
+// TestBrightnessRamp pins the reason for the step limit: at the bottom of the
+// curve every doubling of the light adds 30·log10(2) ≈ 9 points, so a morning
+// that goes from a dim room to a bright one would land as one visible jump.
+func TestBrightnessRamp(t *testing.T) {
+	p := &dimPanel{}
+	f := newFace(p, nil, time.Second)
+	defer f.Close()
+	read := func(lux float64) {
+		f.SetAmbient(lux)
+		time.Sleep(20 * time.Millisecond)
+	}
+	read(0.2)
+	read(0.2)
+	if got := panelBrightness(p); !slices.Equal(got, []int{12}) {
+		t.Fatalf("dim start brightness = %v, want [12]", got)
+	}
+
+	// 5 lux asks for 33: the panel walks there in small steps.
+	for i := 0; i < 10; i++ {
+		read(5)
+	}
+	got := panelBrightness(p)
+	if len(got) < 2 {
+		t.Fatalf("brightness = %v, want a walk of several steps", got)
+	}
+	for i := 1; i < len(got); i++ {
+		if d := got[i] - got[i-1]; d > brightnessRamp {
+			t.Errorf("step %d -> %d is %d points, want at most %d", got[i-1], got[i], d, brightnessRamp)
+		}
+	}
+	if last, want := got[len(got)-1], BrightnessFor(5); abs(last-want) >= brightnessStep {
+		t.Errorf("final brightness = %d, want about %d", last, want)
+	}
+}
+
 func TestOverride(t *testing.T) {
 	p := &dimPanel{}
 	f := newFace(p, nil, time.Second)

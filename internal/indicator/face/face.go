@@ -68,6 +68,15 @@ const brightnessConfirm = 2
 // the difference is invisible.
 const brightnessStep = 5
 
+// brightnessRamp is the largest step the panel takes while the light moves
+// between two dimmer values, in percent. The curve is steep at the bottom of
+// its range — every doubling of the light adds 30·log10(2) ≈ 9 points — so a
+// morning that goes from half a lux to two arrives as one visible jump. Walking
+// to the new value in steps of this size lets the eye follow instead. The dark
+// step and the way out of it are exempt: the clock has to wake and sleep at
+// once, and its face does that anyway.
+const brightnessRamp = 4
+
 // errorHold is how long the sad face stays after an error.
 const errorHold = 2 * time.Second
 
@@ -270,6 +279,17 @@ func (f *Face) setBrightness(pct int) {
 		f.pend, f.pendCount = 0, 0
 		return
 	}
+	// Walk towards the light instead of jumping: a dawn can change the target
+	// by a dozen points at once, and the step limit turns that into a short
+	// fade the eye can follow.
+	if f.brightness > darkBrightness && pct > darkBrightness {
+		switch {
+		case pct > f.brightness+brightnessRamp:
+			pct = f.brightness + brightnessRamp
+		case pct < f.brightness-brightnessRamp:
+			pct = f.brightness - brightnessRamp
+		}
+	}
 	if pct != f.pend {
 		f.pend, f.pendCount = pct, 1
 	} else {
@@ -286,6 +306,7 @@ func (f *Face) setBrightness(pct int) {
 		f.brightness = -1 // do not retry on every reading
 		return
 	}
+	f.log.Info("face: brightness", "lux", f.lux, "from", f.brightness, "to", pct)
 	f.pend, f.pendCount = 0, 0
 	f.brightness = pct
 }
