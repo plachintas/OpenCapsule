@@ -30,6 +30,7 @@ import (
 	"github.com/yawaflua/marusya-gemini/internal/controller"
 	"github.com/yawaflua/marusya-gemini/internal/indicator"
 	"github.com/yawaflua/marusya-gemini/internal/models"
+	"github.com/yawaflua/marusya-gemini/internal/sensor/light"
 )
 
 // Ring is the LED ring; *ringled.Ring implements it.
@@ -344,6 +345,9 @@ func (s *Surface) Run(ctx context.Context) {
 					s.Face.SetAmbient(lux)
 				}
 				s.setLux(lux)
+			case errors.Is(err, light.ErrStale):
+				// The sensor switched gain and has not integrated a value for
+				// it yet: the last reading still stands, this is not a failure.
 			case !failing:
 				s.log().Warn("ambient light sensor read failed", "err", err)
 				failing = true

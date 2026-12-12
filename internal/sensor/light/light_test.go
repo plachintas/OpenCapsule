@@ -15,6 +15,7 @@
 package light
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -41,6 +42,12 @@ func TestLux(t *testing.T) {
 	}
 	if s.Name() != "bh1730" {
 		t.Errorf("Name() = %q", s.Name())
+	}
+	// A bare zero is the driver between integrations after a gain change, not a
+	// dark room: a room that is dark reads a few hundredths of a lux.
+	write("in_illuminance_input", "0")
+	if _, err := s.Lux(); !errors.Is(err, ErrStale) {
+		t.Errorf("zero reading: err = %v, want ErrStale", err)
 	}
 }
 

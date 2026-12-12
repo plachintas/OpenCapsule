@@ -102,12 +102,26 @@ func (s *Sensor) autoGain() {
 	_ = os.WriteFile(filepath.Join(s.dir, "hardwaregain"), []byte(strconv.Itoa(want)), 0o644)
 }
 
+// ErrStale means the sensor has not produced a value for the current gain yet:
+// right after a range switch the driver reports a bare zero until the next
+// integration completes, and a room that is actually dark reads a few
+// hundredths of a lux, never exactly nothing. Callers should keep the last
+// reading instead of treating a zero as darkness.
+var ErrStale = errors.New("light: no reading for this gain yet")
+
 // Lux returns the current illuminance. The gain is adjusted after the reading,
 // so a sensor that just changed range reports the next reading in the new one.
 func (s *Sensor) Lux() (float64, error) {
 	defer s.autoGain()
 	if v := s.read("in_illuminance_input"); v != "" {
-		return strconv.ParseFloat(v, 64)
+		lux, err := strconv.ParseFloat(v, 64)
+		if err != nil {
+			return 0, err
+		}
+		if lux <= 0 {
+			return 0, ErrStale
+		}
+		return lux, nil
 	}
 	raw, err := strconv.ParseFloat(s.read("in_illuminance_raw"), 64)
 	if err != nil {
