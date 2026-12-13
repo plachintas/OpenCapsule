@@ -237,8 +237,12 @@ func TestAmbient(t *testing.T) {
 	if !slices.Contains(p.all(), "40000040/true") {
 		t.Errorf("dark: no sleeping face in %v", p.all())
 	}
-	// Brightness follows the light once two readings in a row agree on it.
+	// Brightness follows the light once three readings in a row agree on it.
 	f.SetAmbient(0.05) // same mode, no restart, same brightness bucket
+	time.Sleep(20 * time.Millisecond)
+	f.SetAmbient(0.05)
+	time.Sleep(20 * time.Millisecond)
+	f.SetAmbient(200)
 	time.Sleep(20 * time.Millisecond)
 	f.SetAmbient(200)
 	time.Sleep(20 * time.Millisecond)
@@ -254,7 +258,7 @@ func TestAmbient(t *testing.T) {
 	}
 }
 
-// TestBrightnessNoise pins the reason for the second confirmation: the sensor
+// TestBrightnessNoise pins the reason for the confirmation count: the sensor
 // reads one count in a dark room, so a single reading can mean a doubling of
 // the light, and acting on it made the clock jump between steps.
 func TestBrightnessNoise(t *testing.T) {
@@ -267,11 +271,12 @@ func TestBrightnessNoise(t *testing.T) {
 	}
 	read(200)
 	read(200)
+	read(200)
 	p.mu.Lock()
 	got := slices.Clone(p.pct)
 	p.mu.Unlock()
 	if want := []int{79}; !slices.Equal(got, want) {
-		t.Fatalf("after two bright readings brightness = %v, want %v", got, want)
+		t.Fatalf("after three bright readings brightness = %v, want %v", got, want)
 	}
 
 	// A lone dark sample, and a flicker that comes back at once, change nothing.
@@ -286,7 +291,8 @@ func TestBrightnessNoise(t *testing.T) {
 		t.Errorf("brightness followed sensor noise: %v", got)
 	}
 
-	// Two readings that agree do move it.
+	// Three readings that agree do move it.
+	read(0.05)
 	read(0.05)
 	read(0.05)
 	p.mu.Lock()
@@ -317,12 +323,13 @@ func TestBrightnessRamp(t *testing.T) {
 	}
 	read(0.2)
 	read(0.2)
+	read(0.2)
 	if got := panelBrightness(p); !slices.Equal(got, []int{12}) {
 		t.Fatalf("dim start brightness = %v, want [12]", got)
 	}
 
 	// 5 lux asks for 33: the panel walks there in small steps.
-	for i := 0; i < 10; i++ {
+	for i := 0; i < 30; i++ {
 		read(5)
 	}
 	got := panelBrightness(p)
@@ -346,7 +353,9 @@ func TestOverride(t *testing.T) {
 	wait := func() { time.Sleep(40 * time.Millisecond) }
 	f.SetAmbient(200)
 	wait()
-	f.SetAmbient(200) // two readings agree, so the sensor brightness is applied
+	f.SetAmbient(200)
+	wait()
+	f.SetAmbient(200) // three readings agree, so the sensor brightness is applied
 	wait()
 
 	if _, err := f.Override(models.DisplayRequest{Mode: "text", Text: "Привет"}); err == nil {

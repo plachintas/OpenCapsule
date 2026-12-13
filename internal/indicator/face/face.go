@@ -61,12 +61,15 @@ func BrightnessFor(lux float64) int {
 
 // brightnessConfirm is how many consecutive ambient readings must agree before
 // the display brightness changes. One count of sensor noise must not make the
-// clock jump, and the readings arrive every couple of seconds.
-const brightnessConfirm = 2
+// clock jump, and the readings arrive every couple of seconds: three of them is
+// six seconds, which is also long enough to ignore a cloud drifting past.
+const brightnessConfirm = 3
 
 // brightnessStep is the smallest change worth a write to the panel: below it
-// the difference is invisible.
-const brightnessStep = 5
+// the difference is invisible, and a room that drifts by a few points all day
+// should not keep the panel busy. It is deliberately wider than the walk below,
+// so a small wobble settles once and then stays put.
+const brightnessStep = 8
 
 // brightnessRamp is the largest step the panel takes while the light moves
 // between two dimmer values, in percent. The curve is steep at the bottom of
